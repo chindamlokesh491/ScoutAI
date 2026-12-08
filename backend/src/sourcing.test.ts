@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import { normalizePlan, validateQuote, type Quote, type Workstream } from './ai.js';
+import { replyText, threadReferences } from './email.js';
+import { quoteScore } from './ranking.js';
+
+const quote: Quote = {
+  price: 3500, currency: 'INR', price_basis: 'total', available_quantity: 40,
+  delivery_days: 5, availability: 'confirmed', summary: '',
+  evidence: { price: 'INR 3500 total', quantity: '40 units', delivery: '5 days', availability: 'We have stock' },
+  checks: [{ criterion: 'Recycled material', result: 'met', excerpt: 'Recycled material' }],
+};
+
+describe('sourcing evidence', () => {
+  it('shares the search allowance across all planned provider categories', () => {
+    const streams: Workstream[] = ['caterer','decorator','venue'].map(category => ({
+      category, objective: category, mandatory: [], optional: [], queries: [category+' nearby', category+' event'],
+    }));
+    expect(normalizePlan(streams, 4).map(stream => stream.queries.length)).toEqual([2, 1, 1]);
+  });
+  it('preserves uncertainty when excerpts do not come from the supplier', () => {
+    const input = validateQuote(quote, 'We have stock and 40 units. INR 3500 total.', ['Recycled material']);
+    const ranked = quoteScore(input, { delivery_days: 5, quantity: 50 });
+    expect(input.mandatory_met).toBeNull();
+    expect(input.delivery_days).toBeNull();
+    expect(ranked.status).toBe('requirement_mismatch');
+    expect(ranked.hard_checks).toMatchObject({ delivery: 'unknown', quantity: 'mismatch' });
+  });
+  it('ranks a documented quote for a request without a stated budget', () => {
+    const input = validateQuote(quote, 'We have stock and 40 units. Recycled material. INR 3500 total. 5 days.', ['Recycled material']);
+    expect(quoteScore(input, { delivery_days: 5, quantity: 40 }).status).toBe('confirmed_match');
+  });
+  it('keeps explicit thread references and excludes quoted inquiry text', () => {
+    expect(threadReferences('<reply@example.invalid>', ['<root@example.invalid>', 'junk'])).toEqual([
+      '<reply@example.invalid>', '<root@example.invalid>',
+    ]);
+    expect(replyText('Delivery in 5 days.\n\nOn Monday a buyer wrote:\n> My deadline is 2 days.')).toBe('Delivery in 5 days.');
+  });
+});

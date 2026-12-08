@@ -1,106 +1,182 @@
-import {StateGraph,Annotation,START,END} from '@langchain/langgraph';
-import {admin} from './db.js';
-import {analyze} from './ai.js';
-import {research} from './research.js';
-import {preliminaryScore} from './ranking.js';
-import {config} from './config.js';
-const stages=['analysis','planning','research','verification','approval','outreach','responses','ranking','completed'] as const;
-type Stage=typeof stages[number];
-const State=Annotation.Root({stage:Annotation<string>,requestId:Annotation<string>});
-const graph=new StateGraph(State).addNode('analyze',async(s)=>{const {data:req,error}=await admin.from('requests').select('original_prompt').eq('id',s.requestId).single();if(error||!req)throw new Error('Request unavailable');const result=await analyze(req.original_prompt);const saved=await admin.from('requests').update({title:result.title,category:result.category,requirements:result}).eq('id',s.requestId);if(saved.error)throw saved.error;return {stage:'planning'};}).addEdge(START,'analyze').addEdge('analyze',END).compile();
-const next=(stage:string)=>stages[Math.min(stages.indexOf(stage as Stage)+1,stages.length-1)];
-export async function event(runId:string,requestId:string,agent:string,summary:string,tool_name:string|null=null,status='succeeded',details:Record<string,unknown>={}){const {error}=await admin.from('agent_events').insert({run_id:runId,request_id:requestId,agent_name:agent,summary,tool_name,status,event_type:'observation',details});if(error)throw new Error('Failed to record execution event: '+error.message);}
-async function updateRun(id:string,values:Record<string,unknown>){const {error}=await admin.from('agent_runs').update(values).eq('id',id);if(error)throw new Error(error.message);}
-export async function startRun(requestId:string){
- const {data:existing}=await admin.from('agent_runs').select('*').eq('request_id',requestId).maybeSingle();if(existing)return existing;
- const {data:run,error}=await admin.from('agent_runs').insert({request_id:requestId,stage:'analysis',status:'running'}).select('*').single();if(error||!run)throw new Error(error?.message||'Unable to initialize run');
- await admin.from('requests').update({status:'running'}).eq('id',requestId);
- await event(run.id,requestId,'Orchestrator','Goal accepted; beginning requirement analysis');
- return run;
+import { StateGraph, Annotation, START, END } from '@langchain/langgraph';
+import { admin, db, row } from './db.js';
+import { analyze, planRequest, searchTasks, type Constraints } from './ai.js';
+import { research, verifyCandidates, type Candidate } from './research.js';
+import { config } from './config.js';
+import { ToolError } from './retry.js';
+
+const stages = ['analysis', 'planning', 'research', 'verification', 'approval', 'outreach', 'responses', 'ranking'] as const;
+type Stage = typeof stages[number];
+export type Run = {
+  id: string; request_id: string; stage: Stage; status: string; lease_token: string;
+  attempts: number; research_index: number; research_successes: number;
+};
+type SourcingRequest = {
+  id: string; title: string; original_prompt: string; requirements: unknown; plan: unknown;
+};
+type Observation = {
+  agent: string; summary: string; tool?: string; type?: string; status?: string; details?: object;
+};
+type Outcome = {
+  stage: Stage | 'completed'; status: string; result?: object; events: Observation[];
+};
+
+const State = Annotation.Root({
+  run: Annotation<Run>,
+  request: Annotation<SourcingRequest>,
+  outcome: Annotation<Outcome>,
+});
+
+const outcomes = (stage: Outcome['stage'], status: string, events: Observation[], result?: object) => ({
+  outcome: { stage, status, events, result },
+});
+const running = (stage: Stage, observation: Observation, result?: object) =>
+  outcomes(stage, 'running', [observation], result);
+
+async function listingsFor(requestId: string): Promise<Candidate[]> {
+  return (await db(admin.from('listings')
+    .select('id,name,workstream,website,email,phone,source_url,evidence,match_score,status')
+    .eq('request_id', requestId).order('created_at').order('id'))) ?? [];
 }
-export async function advanceRun(run:{id:string;request_id:string;stage:string;status:string}){
- if(run.status!=='running')return run;
- // Guard concurrent executions via a compare-and-set lock.
- const now=new Date();const until=new Date(now.getTime()-180000).toISOString();
- const {data:locked,error:lockError}=await admin.from('agent_runs').update({locked_at:now.toISOString()}).eq('id',run.id).eq('status','running').eq('stage',run.stage).or('locked_at.is.null,locked_at.lt.'+until).select('*').maybeSingle();
- if(lockError)throw new Error(lockError.message);if(!locked)return run;
- const requestId=run.request_id;
- try{
-  const {data:req,error:requestError}=await admin.from('requests').select('*').eq('id',requestId).single();
-  if(requestError||!req)throw new Error('Request could not be loaded');
-  
-  switch(run.stage){
-   case 'analysis':{
-    await graph.invoke({stage:run.stage,requestId});
-    await event(run.id,requestId,'Requirement Agent','Extracted and persisted requirements','gemini.generateContent');
-    break;
-   }
-   case 'planning':{
-    const requirements=req.requirements as {search_queries?:string[];mandatory?:string[];category?:string};
-    const plan=[{agent:'Research Agent',task:'Search '+(requirements?.search_queries?.length||0)+' targeted queries'},{agent:'Verification Agent',task:'De-duplicate results and record source evidence'},{agent:'Outreach Agent',task:'Prepare email drafts for approval'},{agent:'Response Agent',task:'Collect supplier replies automatically'},{agent:'Ranking Agent',task:'Compute evidence-based comparison'}];
-    await admin.from('requests').update({plan}).eq('id',requestId);
-    await event(run.id,requestId,'Planning Agent','Created a five-stage execution plan','langgraph');
-    break;
-   }
-   case 'research':{
-    const queries=(req.requirements as {search_queries?:string[]})?.search_queries||[];
-    const result=await research(queries);
-    for(const lead of result.leads){
-      const {error}=await admin.from('listings').upsert({request_id:requestId,name:lead.name,website:lead.website,email:lead.email,phone:lead.phone,source_url:lead.source_url,description:lead.description,status:'discovered'},{onConflict:'request_id,source_url'});
-      if(error)throw new Error(error.message);
+
+const workflow = new StateGraph(State)
+  .addNode('analysis', async ({ request }) => {
+    const requirements = await analyze(request.original_prompt);
+    return running('planning', {
+      agent: 'Requirement Agent', tool: 'gemini.generateContent', summary: 'Extracted requirements from the sourcing goal',
+      details: { category: requirements.category, mandatory: requirements.mandatory, location: requirements.location },
+    }, { requirements });
+  })
+  .addNode('planning', async ({ request }) => {
+    const requirements = request.requirements as Awaited<ReturnType<typeof analyze>>;
+    const plan = await planRequest(requirements, request.original_prompt, config.MAX_SEARCH_CALLS_PER_REQUEST);
+    return running('research', {
+      agent: 'Planning Agent', tool: 'gemini.generateContent', summary: 'Planned searches by provider category',
+      details: { categories: plan.map(({ category, objective, queries }) => ({ category, objective, queries })) },
+    }, { plan });
+  })
+  .addNode('research', async ({ run, request }) => {
+    const tasks = searchTasks(request.plan, request.requirements).slice(0, config.MAX_SEARCH_CALLS_PER_REQUEST);
+    const task = tasks[run.research_index];
+    if (!task) {
+      if (!tasks.length) return running('planning', {
+        agent: 'Planning Agent', type: 'recovery', summary: 'Regenerating an unavailable search plan',
+      });
+      return running('verification', { agent: 'Research Agent', summary: 'Search plan processed' });
     }
-    await event(run.id,requestId,'Research Agent','Found '+result.leads.length+' source-backed listings from '+result.queries+' queries','tavily.search','succeeded',{observations:result.observations});
-    break;
-   }
-   case 'verification':{
-    const {data:leads,error}=await admin.from('listings').select('*').eq('request_id',requestId);
-    if(error)throw new Error(error.message);
-    for(const lead of leads||[]){await admin.from('listings').update({status:'evidence_checked',match_score:preliminaryScore(Boolean(lead.email),Boolean(lead.phone),Boolean(lead.website))}).eq('id',lead.id);}
-    await event(run.id,requestId,'Verification Agent','Checked '+(leads?.length||0)+' source records. Availability remains unconfirmed.','supabase.query');
-    break;
-   }
-   case 'approval':{
-    const {data:leads}=await admin.from('listings').select('*').eq('request_id',requestId).not('email','is',null).limit(config.MAX_EMAILS_PER_REQUEST);
-    {
-      for(const lead of leads||[]){
-       const subject='Sourcing inquiry: '+req.title;
-       const body='Hello,\n\nI am an AI sourcing assistant helping a buyer research potential providers.\n\nRequirement: '+req.original_prompt+'\n\nCould you confirm availability, your best quotation, delivery timeline, and applicable terms? Please reply to this email with details.\n\nThank you,\nScoutAI Sourcing Assistant';
-       const {error}=await admin.from('outreach_approvals').upsert({request_id:requestId,listing_id:lead.id,recipient:lead.email.toLowerCase(),subject,body,status:'pending'},{onConflict:'request_id,listing_id',ignoreDuplicates:true});if(error)throw new Error(error.message);
-      }
+    const nextIndex = run.research_index + 1;
+    let found: Awaited<ReturnType<typeof research>>;
+    try {
+      found = await research(task);
+    } catch (error) {
+      if (!(error instanceof ToolError) || error.deferred || run.attempts < 2 ||
+          (nextIndex === tasks.length && run.research_successes === 0)) throw error;
+      return running(nextIndex < tasks.length ? 'research' : 'verification', {
+        agent: 'Research Agent', tool: 'tavily.search', status: 'failed', summary: error.message,
+        details: { query: task.query, category: task.workstream.category, prior_results_preserved: true },
+      }, { research_index: nextIndex });
     }
-    await event(run.id,requestId,'Outreach Agent','Generated '+(leads?.length||0)+' inquiry drafts for human approval','supabase.insert');
-    if(!leads?.length){await updateRun(run.id,{stage:'ranking',status:'running'});return {stage:'ranking',status:'running'};}
-    await updateRun(run.id,{status:'awaiting_approval'});
-    await admin.from('requests').update({status:'awaiting_approval'}).eq('id',requestId);
-    return {stage:'approval',status:'awaiting_approval'};
-   }
-   case 'outreach':{
-    // Approved drafts become durable messages; dispatch requires a separate explicit action.
-    await event(run.id,requestId,'Outreach Agent','Approved email messages queued for delivery','supabase.query');
-    break;
-   }
-   case 'responses':{
-    await event(run.id,requestId,'Response Agent','Inbox processing is scheduled separately; awaiting supplier responses','imapflow');
-    await updateRun(run.id,{status:'awaiting_responses'});
-    await admin.from('requests').update({status:'awaiting_responses'}).eq('id',requestId);
-    return {stage:'responses',status:'awaiting_responses'};
-   }
-   case 'ranking':{
-    const {data:leads}=await admin.from('listings').select('*').eq('request_id',requestId);
-    await event(run.id,requestId,'Ranking Agent','Evaluated '+(leads?.length||0)+' candidates. Preliminary scores do not imply confirmed quotations.','deterministic.score');
-    break;
-   }
+    return running(nextIndex < tasks.length ? 'research' : 'verification', {
+      agent: 'Research Agent', tool: 'tavily.search', summary: 'Searched for ' + task.workstream.category,
+      details: { query: task.query, returned: found.resultCount, sources: found.listings.map(lead => lead.source_url) },
+    }, { listings: found.listings, research_index: nextIndex, research_successes: run.research_successes + 1 });
+  })
+  .addNode('verification', async ({ run, request }) => {
+    const listings = await listingsFor(request.id);
+    const result = await verifyCandidates(listings, run.attempts < 2);
+    const tool = result.urls.length ? 'tavily.extract' : undefined;
+    return running('approval', {
+      agent: 'Verification Agent', tool, status: result.failure ? 'failed' : 'succeeded',
+      summary: result.failure || 'Checked source pages for published supplier contacts',
+      details: { source_urls: result.urls, pages_retrieved: result.checked,
+        contacts_found: result.verification.filter(item => item.email).length, availability: 'unconfirmed' },
+    }, { verification: result.verification });
+  })
+  .addNode('approval', async ({ request }) => {
+    const listings = await listingsFor(request.id);
+    const drafted = new Set<string>();
+    const tasks = searchTasks(request.plan, request.requirements);
+    const drafts = [];
+    for (const listing of listings) {
+      const recipient = listing.email?.trim().toLowerCase();
+      if (!recipient || !listing.evidence?.contact_source || drafted.has(recipient)) continue;
+      drafted.add(recipient);
+      const workstream = tasks.find(task => task.workstream.category === listing.workstream)?.workstream;
+      const objective = workstream ? [
+        workstream.objective,
+        ...workstream.mandatory,
+        ...(workstream.quantity != null ? ['Quantity needed: ' + workstream.quantity] : []),
+        ...(workstream.delivery_days != null ? ['Fulfillment window: ' + workstream.delivery_days + ' days'] : []),
+      ].join('\n') : request.original_prompt;
+      drafts.push({
+        listing_id: listing.id, recipient,
+        subject: ('Sourcing inquiry: ' + (listing.workstream || request.title)).replace(/[\r\n]/g, ' ').slice(0, 220),
+        body: 'Hello,\n\nI am ScoutAI, an automated sourcing assistant researching providers for a buyer.\n\n' +
+          objective + '\n\nCould you share availability, a price and its currency and basis, the fulfillment timeframe, and relevant terms?\n\nThank you,\nScoutAI Sourcing Assistant',
+      });
+      if (drafts.length >= config.MAX_EMAILS_PER_REQUEST) break;
+    }
+    return outcomes(drafts.length ? 'approval' : 'ranking', drafts.length ? 'awaiting_approval' : 'running', [{
+      agent: 'Outreach Agent', type: 'approval', summary: 'Prepared ' + drafts.length + ' inquiry drafts for review',
+      details: { draft_count: drafts.length, verified_contact_required: true },
+    }], { drafts });
+  })
+  .addNode('outreach', () => running('responses', {
+    agent: 'Outreach Agent', type: 'state', summary: 'Approved inquiries are available to the delivery worker',
+  }))
+  .addNode('responses', () => outcomes('responses', 'awaiting_responses', [{
+    agent: 'Response Agent', type: 'state', summary: 'Waiting for emails and supplier replies',
+  }]))
+  .addNode('ranking', async ({ request }) => {
+    const listings = await listingsFor(request.id);
+    const counts = Object.fromEntries(['confirmed_match', 'needs_review', 'requirement_mismatch']
+      .map(status => [status, listings.filter(item => item.status === status).length]));
+    const categories = [...new Set(searchTasks(request.plan, request.requirements).map(task => task.workstream.category))];
+    const coverage = categories.map(category => {
+      const candidates = listings.filter(listing => listing.workstream === category);
+      const best = candidates.filter(listing => listing.status !== 'requirement_mismatch').sort((a, b) =>
+        Number(b.status === 'confirmed_match') - Number(a.status === 'confirmed_match') ||
+        (b.match_score ?? -1) - (a.match_score ?? -1))[0];
+      return { category, candidates: candidates.length, best_evidence: best?.name ?? null, status: best?.status ?? 'unknown' };
+    });
+    return outcomes('completed', 'completed', [{
+      agent: 'Ranking Agent', tool: 'deterministic.score', summary: 'Compared the available supplier evidence',
+      details: { total: listings.length, ...counts, coverage, ...(categories.length > 1 && { combined_budget: 'unverified' }) },
+    }]);
+  })
+  .addConditionalEdges(START, ({ run }) => run.stage, [...stages])
+  .addEdge('analysis', END).addEdge('planning', END).addEdge('research', END).addEdge('verification', END)
+  .addEdge('approval', END).addEdge('outreach', END).addEdge('responses', END).addEdge('ranking', END)
+  .compile();
+
+export async function advanceRun(requestId: string | null = null) {
+  const run: Run | null = await row<Run>(admin.rpc('scout_claim_run', { p_request: requestId }));
+  if (!run?.id) return null;
+  try {
+    const request = await db(admin.from('requests').select('id,title,original_prompt,requirements,plan')
+      .eq('id', run.request_id).single());
+    if (!request) throw new Error('Request unavailable');
+    const { outcome } = await workflow.invoke({ run, request });
+    const saved = await db(admin.rpc('scout_finish_stage', {
+      p_id: run.id, p_token: run.lease_token, p_stage: outcome.stage, p_status: outcome.status,
+      p_result: outcome.result ?? {}, p_events: outcome.events,
+    }));
+    return saved ? { stage: outcome.stage, status: outcome.status } : null;
+  } catch (error) {
+    const tool = error instanceof ToolError ? error : null;
+    const message = tool?.message ?? 'The workflow could not save this stage';
+    const status = await db(admin.rpc('scout_fail_run', {
+      p_id: run.id, p_token: run.lease_token, p_message: message, p_delay: tool?.delay ?? 60,
+      p_tool: tool?.provider === 'Gemini' ? 'gemini.generateContent' : tool?.provider === 'Tavily' ? 'tavily' : null,
+      p_deferred: tool?.deferred ?? false,
+    }));
+    return { stage: run.stage, status, error: message };
   }
-  const stage=next(run.stage);
-  await updateRun(run.id,{stage,status:stage==='completed'?'completed':'running',last_error:null});
-  if(stage==='completed')await admin.from('requests').update({status:'completed'}).eq('id',requestId);
-  return {stage,status:stage==='completed'?'completed':'running'};
- }catch(e){
-  const message=e instanceof Error?e.message:'Database or tool operation failed';
-  await event(run.id,requestId,'Orchestrator','Stage '+run.stage+' failed: '+message,null,'failed').catch(()=>{});
-  await updateRun(run.id,{status:'paused',last_error:message});
-  await admin.from('requests').update({status:'paused'}).eq('id',requestId);
-  return {stage:run.stage,status:'paused',error:message};
- }finally{await admin.from('agent_runs').update({locked_at:null}).eq('id',run.id);}
 }
-export async function resumeRun(requestId:string){const {data:run,error}=await admin.from('agent_runs').update({status:'running',last_error:null}).eq('request_id',requestId).eq('status','paused').select('*').single();if(error)throw new Error(error.message);await admin.from('requests').update({status:'running'}).eq('id',requestId);return run;}
+
+export function constraintsFor(request: Pick<SourcingRequest, 'requirements' | 'plan'>, workstream: string | null): Constraints {
+  const global = (request.requirements ?? { mandatory: [], optional: [] }) as Constraints;
+  if (!workstream) return { ...global, mandatory: global.mandatory ?? [], optional: global.optional ?? [] };
+  return searchTasks(request.plan, request.requirements).find(task => task.workstream.category === workstream)?.workstream ??
+    { ...global, mandatory: global.mandatory ?? [], optional: global.optional ?? [] };
+}

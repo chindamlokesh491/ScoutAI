@@ -1,3 +1,39 @@
-export async function retry<T>(fn:()=>Promise<T>, attempts=3):Promise<T>{
- for(let i=0;;i++){try{return await fn();}catch(e){const s=String(e);if(i>=attempts-1||!/429|503|502|504|timeout|fetch failed|ECONNRESET/i.test(s))throw e;await new Promise(r=>setTimeout(r,Math.min(5000,500*2**i)+Math.random()*200));}}
+import { admin, db } from './db.js';
+import { config } from './config.js';
+
+type Provider = 'Gemini' | 'Tavily';
+export class ToolError extends Error {
+  constructor(
+    public provider: Provider,
+    message: string,
+    public delay = 0,
+    public deferred = false,
+  ) { super(message); }
+}
+
+export async function guardedTool<T>(provider: Provider, operation: () => Promise<T>): Promise<T> {
+  const daily = provider === 'Gemini' ? config.GEMINI_DAILY_LIMIT : config.TAVILY_DAILY_LIMIT;
+  const minute = provider === 'Gemini' ? config.GEMINI_MINUTE_LIMIT : 8;
+  const delay = await db(admin.rpc('scout_use_tool', { p_provider: provider, p_minute: minute, p_day: daily }));
+  if (delay > 0) throw new ToolError(provider, provider + ' quota reached or cooling down', delay, true);
+  try {
+    return await operation();
+  } catch (error) {
+    const failure = error as { status?: number; name?: string; message?: string };
+    const status = Number(failure.status);
+    if (status === 429 || status === 432 || status === 433) {
+      const cooldown = provider === 'Gemini' ? 180 : 900;
+      await db(admin.from('scout_tool_usage').update({ blocked_until: new Date(Date.now() + cooldown * 1000).toISOString() })
+        .eq('provider', provider));
+      throw new ToolError(provider, provider + ' returned a rate or credit limit', cooldown);
+    }
+    if (status >= 500 || failure.name === 'TimeoutError' || failure.name === 'AbortError' ||
+      /fetch|network|timed? ?out|ECONNRESET/i.test(failure.message ?? '')) {
+      throw new ToolError(provider, provider + ' was temporarily unavailable', 60);
+    }
+    if (status === 401 || status === 403 || status === 404) {
+      throw new ToolError(provider, provider + ' rejected the credentials or model configuration');
+    }
+    throw new ToolError(provider, provider + ' returned an invalid response');
+  }
 }

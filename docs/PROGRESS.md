@@ -1,20 +1,7 @@
 # ScoutAI progress
 
-## Committed foundation (pending dependency installation/CI verification)
-- [x] Monorepo package definitions and basic frontend design
-- [x] Google OAuth frontend and backend JWT validation
-- [x] Draft PostgreSQL schema, foreign keys, RLS read policies
-- [x] Request creation, agent workspace, listings and approval UI
-- [x] Gemini requirements extraction, Tavily research, stage events
-- [x] Nodemailer SMTP send queue and IMAP reply intake code
-- [x] Protected worker endpoint and worker processing functions
-- [ ] Apply migration to a newly created Supabase project
-- [ ] Configure Google OAuth redirect and credentials
-- [ ] Configure Gemini, Tavily, Gmail secrets
-- [ ] Install dependencies, run TypeScript build and tests in CI
-- [ ] Deploy frontend and a compatible persistent/scheduled backend
-- [ ] End-to-end test with real source, message and reply
-- [ ] Extend to reliable response matching, provider verification, quote-based ranking, bounded approved followups
-- [ ] Security and error-handling regression suite
-
-External services have NOT been tested. No public application deployed.
+- Gemini requirement analysis and category decomposition, Tavily discovery and source extraction, and a persisted LangGraph execution trace are implemented.
+- The PostgreSQL migration adds scoped RPCs, lease fencing, quotas, atomic approvals, one optional follow-up per supplier, and stale-job recovery.
+- The UI includes Google sign-in, overview, request creation, workspace, grouped listings, approvals, messages, history, and service settings.
+- The existing Supabase project has both migrations and the conditional Cron job. The Vercel backend project is configured for Node.js 22 and intentional deployment.
+- Production release still depends on configured Google OAuth, Gemini, Tavily, the dedicated mail account, and the Vercel and scheduler settings in [the deployment guide](CONFIGURATION.md). Use [the release checklist](RELEASE_CHECKLIST.md) to verify real service behavior.
