@@ -36,15 +36,33 @@ const ai = config.GEMINI_API_KEY ? new GoogleGenAI({
   httpOptions: { timeout: 18000 },
 }) : null;
 
+export function parseGeminiJson<T>(schema: z.ZodType<T>, text?: string): T {
+  if (!text?.trim()) throw new ToolError('Gemini', 'Gemini returned no usable output', 60);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ToolError('Gemini', 'Gemini returned malformed JSON', 60);
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw new ToolError('Gemini', 'Gemini output did not match the expected sourcing format', 60);
+  return parsed.data;
+}
+
 async function generate<T>(schema: z.ZodType<T>, instruction: string, input: unknown): Promise<T> {
   if (!ai) throw new ToolError('Gemini', 'Gemini credentials are missing');
+  // Keep application-level constraints in Zod. The Gemini endpoint supports only a subset of JSON Schema.
+  const applicationOnly = new Set(['$schema', 'minLength', 'maxLength', 'pattern']);
+  const responseJsonSchema: unknown = JSON.parse(JSON.stringify(z.toJSONSchema(schema),
+    (key, value) => applicationOnly.has(key) ? undefined : value));
   return guardedTool('Gemini', async () => {
     const result = await ai.models.generateContent({
       model: config.GEMINI_MODEL,
       contents: JSON.stringify(input),
-      config: { systemInstruction: instruction, responseMimeType: 'application/json', temperature: 0.1 },
+      config: { systemInstruction: instruction, responseMimeType: 'application/json', responseJsonSchema },
     });
-    return schema.parse(JSON.parse(result.text ?? ''));
+    if (result.promptFeedback?.blockReason) throw new ToolError('Gemini', 'Gemini declined to process this input');
+    return parseGeminiJson(schema, result.text);
   });
 }
 
@@ -55,8 +73,8 @@ export function analyze(prompt: string) {
 }
 
 export async function planRequest(requirements: Requirements, prompt: string, maxQueries: number) {
-  const workstreams = await generate(planSchema,
-    'Create a sourcing plan as a JSON array. Decompose product, service, property or event goals into distinct provider categories, prioritizing categories with mandatory requirements first. Use at most the provided maxQueries number of distinct categories. Each category needs category, objective, queries (1 to 3 targeted web searches using location when available), and its own applicable constraints. Keep shared and category-specific requirements distinct. Apply shared location and deadlines wherever relevant. Never allocate an overall budget or quantity to individual categories unless explicitly specified. ' + constraintInstructions,
+  const { workstreams } = await generate(z.object({ workstreams: planSchema }),
+    'Create a sourcing plan as an object with a workstreams array. Decompose product, service, property or event goals into distinct provider categories, prioritizing categories with mandatory requirements first. Use at most the provided maxQueries number of distinct categories. Each category needs category, objective, queries (1 to 3 targeted web searches using location when available), and its own applicable constraints. Keep shared and category-specific requirements distinct. Apply shared location and deadlines wherever relevant. Never allocate an overall budget or quantity to individual categories unless explicitly specified. ' + constraintInstructions,
     { requirements, prompt, maxQueries },
   );
   const plan = normalizePlan(workstreams, maxQueries);

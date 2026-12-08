@@ -19,21 +19,30 @@ export async function guardedTool<T>(provider: Provider, operation: () => Promis
   try {
     return await operation();
   } catch (error) {
+    if (error instanceof ToolError) throw error;
     const failure = error as { status?: number; name?: string; message?: string };
     const status = Number(failure.status);
+    const detail = failure.message ?? '';
     if (status === 429 || status === 432 || status === 433) {
       const cooldown = provider === 'Gemini' ? 180 : 900;
       await db(admin.from('scout_tool_usage').update({ blocked_until: new Date(Date.now() + cooldown * 1000).toISOString() })
         .eq('provider', provider));
       throw new ToolError(provider, provider + ' returned a rate or credit limit', cooldown);
     }
-    if (status >= 500 || failure.name === 'TimeoutError' || failure.name === 'AbortError' ||
-      /fetch|network|timed? ?out|ECONNRESET/i.test(failure.message ?? '')) {
+    if (status >= 500 || status === 408 || failure.name === 'TimeoutError' || failure.name === 'AbortError' ||
+      /fetch|network|timed? ?out|ECONNRESET/i.test(detail)) {
       throw new ToolError(provider, provider + ' was temporarily unavailable', 60);
     }
-    if (status === 401 || status === 403 || status === 404) {
-      throw new ToolError(provider, provider + ' rejected the credentials or model configuration');
+    if (status === 401 || status === 403 || /API_KEY_(INVALID|EXPIRED|SERVICE_BLOCKED)|API key (not valid|expired|was reported as leaked)/i.test(detail)) {
+      throw new ToolError(provider, provider + ' rejected its API key or project permissions');
     }
-    throw new ToolError(provider, provider + ' returned an invalid response');
+    if (status === 404 && provider === 'Gemini') {
+      throw new ToolError(provider, 'Gemini could not find the configured model');
+    }
+    if (/location is not supported|country.*not supported/i.test(detail)) {
+      throw new ToolError(provider, provider + ' is unavailable in the deployment region');
+    }
+    const reason = status >= 400 && status < 500 ? ' rejected its request (HTTP ' + status + ')' : ' returned an invalid response';
+    throw new ToolError(provider, provider + reason);
   }
 }
