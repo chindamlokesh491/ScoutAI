@@ -31,6 +31,12 @@ async function decide(req:AuthRequest,res:Response,status:'approved'|'rejected')
   if(queueError)throw queueError;
   await admin.from('listings').update({status:'awaiting_outreach'}).eq('id',approval.listing_id);
  }
+ // Once every draft has been decided, resume the agent workflow without another user action.
+ const {data:pending,error:pendingError}=await admin.from('outreach_approvals').select('id').eq('request_id',approval.request_id).eq('status','pending').limit(1);
+ if(!pendingError && !pending?.length){
+  await admin.from('agent_runs').update({stage:'outreach',status:'running',last_error:null}).eq('request_id',approval.request_id).eq('stage','approval').eq('status','awaiting_approval');
+  await admin.from('requests').update({status:'running'}).eq('id',approval.request_id);
+ }
  res.json({approval:updated});
 }
 reqs.post('/approvals/:id/approve',asyncRoute((req,res)=>decide(req,res,'approved')));
