@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Listing } from '../frontend/src/lib/api';
-import { groupListings } from '../frontend/src/lib/listings';
+import { groupListings, visibleListings } from '../frontend/src/lib/listings';
 
 test('grades supplier quotes separately from discovery evidence', () => {
   const listing: Listing = {
@@ -23,6 +23,10 @@ test('grades supplier quotes separately from discovery evidence', () => {
     other: [listing, forum, directory],
     mismatches: [mismatch],
   });
+  const atThreshold = { ...match, match_score: 50 };
+  const aboveThreshold = { ...match, match_score: 51 };
+  const unscored = { ...listing, match_score: null };
+  expect(visibleListings([atThreshold, aboveThreshold, lead, unscored, review])).toEqual([aboveThreshold, review]);
 });
 
 test('the built SPA opens the Google sign-in screen from a private route', async ({ page }) => {
@@ -51,10 +55,12 @@ test.describe('authenticated production sourcing', () => {
     await expect(page.getByRole('heading', { name: 'Execution plan' })).toBeVisible({ timeout: 300000 });
     await expect(page.getByText('tavily.search', { exact: true }).first()).toBeVisible({ timeout: 360000 });
     await page.getByRole('button', { name: /listings/i }).click();
-    await expect(page.getByRole('heading', { name: 'Confirmed matches' })).toBeVisible({ timeout: 450000 });
-    const searchResults = page.getByText(/^Other search results \(\d+\)$/);
-    if (await searchResults.isVisible()) await searchResults.click();
-    await expect(page.getByRole('link', { name: 'Source', exact: true }).filter({ visible: true }).first()).toBeVisible();
-    await expect(page.getByText('Discovery evidence score')).toHaveCount(0);
+    await expect(page.getByText('Showing scores above 50/100')).toBeVisible();
+    const scores = page.locator('.match-score strong');
+    if (await scores.count() === 0) {
+      await expect(page.getByRole('heading', { name: 'No listings scored above 50 yet' })).toBeVisible();
+    } else {
+      for (const score of await scores.allTextContents()) expect(Number(score.split('/')[0])).toBeGreaterThan(50);
+    }
   });
 });
