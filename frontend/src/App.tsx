@@ -1,7 +1,8 @@
 import {useEffect,useState,useCallback,useRef,type FormEvent} from 'react';
 import {NavLink,Route,Routes,useNavigate,useParams,useSearchParams,Link} from 'react-router-dom';
 import {supabase} from './lib/supabase';
-import {api,type RequestDetail,type RequestItem,type MessagesData,type SettingsData} from './lib/api';
+import {api,type Listing,type RequestDetail,type RequestItem,type MessagesData,type SettingsData} from './lib/api';
+import {groupListings} from './lib/listings';
 import {Activity,ArrowRight,ArrowUpRight,Bot,Check,CheckCircle2,ChevronRight,Compass,ExternalLink,FileText,GitBranch,History,Inbox,LayoutDashboard,LoaderCircle,LogOut,Menu,Plus,Search,Settings as SettingsIcon,ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,X} from 'lucide-react';
 import type {Session} from '@supabase/supabase-js';
 
@@ -54,31 +55,29 @@ function sourceLink(value: unknown) {
   } catch { return null; }
 }
 
-function ListingGrid({data}:{data: RequestDetail['listings']}) {
-  const ordered = [...data].sort((a,b) => {
-    const tier = (status: string) => status === 'confirmed_match' ? 2 : status === 'requirement_mismatch' ? 0 : 1;
-    return tier(b.status) - tier(a.status) || (b.match_score ?? -1) - (a.match_score ?? -1);
-  });
-  const groups = new Map<string, typeof data>();
-  for (const listing of ordered) {
+function ListingCards({items, reference = false}:{items: Listing[];reference?: boolean}) {
+  const groups = new Map<string, Listing[]>();
+  for (const listing of items) {
     const category = listing.workstream || 'Providers';
-    groups.set(category, [...(groups.get(category) ?? []), listing]);
+    const group = groups.get(category);
+    if (group) group.push(listing);
+    else groups.set(category, [listing]);
   }
-  return <section className="section-card">
-    <div className="section-header"><div><h2>Listings</h2><p className="muted">Compare providers and review the evidence behind each result.</p></div><span className="muted small-text">{data.length} results</span></div>
-    {data.length === 0 && <div className="empty small"><Search size={25}/><h3>No listings discovered yet</h3></div>}
-    {[...groups].map(([category, items]) => <div className="listing-group" key={category}>
-      <h3>{category}</h3>
-      <div className="listing-grid">{items.map(item => {
+  return [...groups].map(([category, group]) => <div className="listing-group" key={category}>
+      <h4>{category}</h4>
+      <div className="listing-grid">{group.map(item => {
         const source = sourceLink(item.source_url);
         const contact = sourceLink(item.evidence?.contact_source);
         const phone = item.phone?.replace(/\D/g,'');
-        const whatsapp = item.phone?.startsWith('+') && phone && /^[1-9]\d{7,14}$/.test(phone);
+        const whatsapp = !reference && item.phone?.startsWith('+') && phone && /^[1-9]\d{7,14}$/.test(phone);
         const quote = item.quote;
+        let status = quote ? 'needs_review' : 'awaiting_quote';
+        if (reference) status = 'search_result';
+        else if (item.status === 'requirement_mismatch' || (item.status === 'confirmed_match' && quote)) status = item.status;
+        else if (!quote && item.status === 'contacted') status = 'contacted';
         return <article className="listing-card" key={item.id}>
-          <div className="listing-card-top"><span className="item-icon"><Search size={19}/></span><Status value={item.status}/></div>
-          <h3>{item.name}</h3>
-          {item.match_score != null && <div className="match-score"><strong>{item.match_score}/100</strong><span>{quote ? 'Quotation evidence score' : 'Discovery evidence score'}</span></div>}
+          <div className="listing-card-top"><span className="item-icon"><Search size={19}/></span><Status value={status}/></div>
+          <h5>{item.name}</h5>
           <div className="listing-fields">
             <div><span>Email</span><strong>{item.email || 'Unavailable'}</strong></div>
             <div><span>Availability</span><strong>{label(quote?.availability || 'unconfirmed')}</strong></div>
@@ -100,7 +99,32 @@ function ListingGrid({data}:{data: RequestDetail['listings']}) {
           </div>
         </article>;
       })}</div>
-    </div>)}
+    </div>);
+}
+
+function ListingGrid({data}:{data: Listing[]}) {
+  const { confirmed, leads, other, mismatches } = groupListings(data);
+  return <section className="section-card">
+    <div className="section-header"><div><h2>Listing results</h2></div><span className="muted small-text">{data.length} results</span></div>
+    {data.length === 0 ? <div className="empty small"><Search size={25}/><h3>No listings discovered yet</h3></div> : <>
+      <section className="listing-tier">
+        <h3>Confirmed matches</h3>
+        {confirmed.length > 0 ? <ListingCards items={confirmed}/> :
+          <p className="muted">No supplier quote has confirmed the required details yet.</p>}
+      </section>
+      {leads.length > 0 && <section className="listing-tier">
+        <h3>Supplier leads</h3>
+        <ListingCards items={leads}/>
+      </section>}
+      {other.length > 0 && <details className="listing-tier listing-extra">
+        <summary>Other search results ({other.length})</summary>
+        <ListingCards items={other} reference/>
+      </details>}
+      {mismatches.length > 0 && <details className="listing-tier listing-extra">
+        <summary>Requirement mismatches ({mismatches.length})</summary>
+        <ListingCards items={mismatches}/>
+      </details>}
+    </>}
   </section>;
 }
 
@@ -183,7 +207,7 @@ function Messages() {
   </>;
 }
 
-function Listings(){const [items,setItems]=useState<RequestDetail['listings']>([]);const [error,setError]=useState('');useEffect(()=>{void api<{listings:RequestDetail['listings']}>('/listings').then(r=>setItems(r.listings)).catch(e=>setError(e.message));},[]);return <><div className="page-head"><div><div className="eyebrow">ALL SOURCES</div><h1>Listings</h1><p className="muted">Every provider discovered by your agents, with source links and unconfirmed details clearly marked.</p></div></div>{error&&<ErrorNotice message={error}/>}<ListingGrid data={items}/></>;}
+function Listings(){const [items,setItems]=useState<RequestDetail['listings']>([]);const [error,setError]=useState('');useEffect(()=>{void api<{listings:RequestDetail['listings']}>('/listings').then(r=>setItems(r.listings)).catch(e=>setError(e.message));},[]);return <><div className="page-head"><div><h1>Listings</h1></div></div>{error&&<ErrorNotice message={error}/>}<ListingGrid data={items}/></>;}
 function Approvals(){const [items,setItems]=useState<RequestDetail['approvals']>([]);const [error,setError]=useState('');const load=useCallback(()=>{void api<{approvals:RequestDetail['approvals']}>('/approvals').then(r=>setItems(r.approvals)).catch(e=>setError(e.message));},[]);useEffect(()=>load(),[load]);return <><div className="page-head"><div><div className="eyebrow">HUMAN IN THE LOOP</div><h1>Approval center</h1><p className="muted">Review outgoing communications before the agents send them.</p></div></div>{error&&<ErrorNotice message={error}/>}<ApprovalList approvals={items} onUpdate={load}/></>;}
 function HistoryPage() {
   const [items,setItems] = useState<RequestItem[] | null>(null);

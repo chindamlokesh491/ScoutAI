@@ -20,7 +20,8 @@ export type AgentEvent = {
 export type Listing = {
   id: string; request_id: string; name: string; workstream: string | null; website: string | null;
   email: string | null; phone: string | null; source_url: string; status: string; match_score: number | null;
-  evidence?: { excerpt?: string; contact_source?: string }; quote: Quote | null; created_at: string;
+  evidence?: { excerpt?: string; contact_source?: string; source_type?: string; page_retrieved?: boolean };
+  quote: Quote | null; created_at: string;
 };
 export type Approval = {
   id: string; listing_id: string; recipient: string; subject: string; body: string;
