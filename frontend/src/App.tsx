@@ -2,7 +2,7 @@ import {useEffect,useState,useCallback,type FormEvent} from 'react';
 import {NavLink,Route,Routes,useNavigate,useParams,Link} from 'react-router-dom';
 import {supabase} from './lib/supabase';
 import {api,type RequestDetail,type RequestItem} from './lib/api';
-import {Activity,ArrowRight,ArrowUpRight,Bot,Check,CheckCircle2,ChevronRight,Clock3,Compass,ExternalLink,FileText,GitBranch,Inbox,LayoutDashboard,LoaderCircle,LogOut,Mail,Menu,Plus,Search,ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,X} from 'lucide-react';
+import {Activity,ArrowRight,ArrowUpRight,Bot,Check,CheckCircle2,ChevronRight,Compass,ExternalLink,FileText,GitBranch,Inbox,LayoutDashboard,LoaderCircle,LogOut,Menu,Plus,Search,ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,X} from 'lucide-react';
 import type {Session} from '@supabase/supabase-js';
 
 const nav=[{path:'/',label:'Overview',icon:LayoutDashboard},{path:'/new',label:'New request',icon:Plus},{path:'/listings',label:'Listings',icon:Search},{path:'/approvals',label:'Approvals',icon:ShieldCheck}];
