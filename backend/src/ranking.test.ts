@@ -1,0 +1,2 @@
+import {describe,it,expect} from 'vitest';import {score,preliminaryScore} from './ranking.js';
+describe('deterministic scoring',()=>{it('returns 100 for all perfect factors',()=>expect(score({compatibility:100,price:100,availability:100,delivery:100,credibility:100})).toBe(100));it('clamps out-of-range values',()=>expect(score({compatibility:200,price:-20,availability:0,delivery:0,credibility:0})).toBe(30));it('does not treat discovered providers as confirmed',()=>expect(preliminaryScore(true,true,true)).toBeLessThan(50));});
