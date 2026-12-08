@@ -6,7 +6,6 @@ import {config} from './config.js';
 import {startRun,advanceRun,resumeRun,event} from './workflow.js';
 import {sendApprovedEmail,syncInbox,imapReady} from './email.js';
 import {extractReply} from './ai.js';
-import {preliminaryScore} from './ranking.js';
 type AuthRequest=Request&{userId:string};
 export const app=express();app.disable('x-powered-by');app.use(helmet());app.use(cors({origin:config.FRONTEND_URL.split(',').map(s=>s.trim()),credentials:false}));app.use(express.json({limit:'100kb'}));
 app.get('/api/health',(_req,res)=>res.json({ok:true,service:'ScoutAI API'}));
