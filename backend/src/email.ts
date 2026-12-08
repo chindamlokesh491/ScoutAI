@@ -28,11 +28,11 @@ export async function syncInbox(){
     if(!sender||!text)continue;
     const refHeaders=[parsed.inReplyTo,...(Array.isArray(parsed.references)?parsed.references:[parsed.references])].filter(Boolean).join(' ');
     const {data:outbound}=await admin.from('outreach_messages').select('id,request_id,listing_id,external_message_id,recipient').eq('recipient',sender).eq('status','sent').order('sent_at',{ascending:false}).limit(20);
-    const matched=outbound?.find(o=>o.external_message_id&&refHeaders.includes(o.external_message_id))||outbound?.[0];
+    const matched=outbound?.find(o=>o.external_message_id&&refHeaders.includes(o.external_message_id));
     if(!matched)continue;
     const externalId=parsed.messageId||'imap-uid-'+msg.uid+'-'+sender;
-    const {error}=await admin.from('supplier_responses').upsert({outreach_id:matched.id,request_id:matched.request_id,listing_id:matched.listing_id,external_message_id:externalId,body:text,status:'received'},{onConflict:'external_message_id',ignoreDuplicates:true});
-    if(!error){imported++;await admin.from('listings').update({status:'responded'}).eq('id',matched.listing_id);}
+    const {data:inserted,error}=await admin.from('supplier_responses').upsert({outreach_id:matched.id,request_id:matched.request_id,listing_id:matched.listing_id,external_message_id:externalId,body:text,status:'received'},{onConflict:'external_message_id',ignoreDuplicates:true}).select('id');
+    if(!error&&inserted?.length){imported++;await admin.from('listings').update({status:'responded'}).eq('id',matched.listing_id);}
    }
   }finally{lock.release();}
  }finally{await client.logout();}

@@ -7,7 +7,7 @@ import {config} from './config.js';
 const stages=['analysis','planning','research','verification','approval','outreach','responses','ranking','completed'] as const;
 type Stage=typeof stages[number];
 const State=Annotation.Root({stage:Annotation<string>,requestId:Annotation<string>});
-const graph=new StateGraph(State).addNode('execute',async(s)=>({stage:s.stage})).addEdge(START,'execute').addEdge('execute',END).compile();
+const graph=new StateGraph(State).addNode('analyze',async(s)=>{const {data:req,error}=await admin.from('requests').select('original_prompt').eq('id',s.requestId).single();if(error||!req)throw new Error('Request unavailable');const result=await analyze(req.original_prompt);const saved=await admin.from('requests').update({title:result.title,category:result.category,requirements:result}).eq('id',s.requestId);if(saved.error)throw saved.error;return {stage:'planning'};}).addEdge(START,'analyze').addEdge('analyze',END).compile();
 const next=(stage:string)=>stages[Math.min(stages.indexOf(stage as Stage)+1,stages.length-1)];
 export async function event(runId:string,requestId:string,agent:string,summary:string,tool_name:string|null=null,status='succeeded',details:Record<string,unknown>={}){const {error}=await admin.from('agent_events').insert({run_id:runId,request_id:requestId,agent_name:agent,summary,tool_name,status,event_type:'observation',details});if(error)throw new Error('Failed to record execution event: '+error.message);}
 async function updateRun(id:string,values:Record<string,unknown>){const {error}=await admin.from('agent_runs').update(values).eq('id',id);if(error)throw new Error(error.message);}
@@ -21,19 +21,18 @@ export async function startRun(requestId:string){
 export async function advanceRun(run:{id:string;request_id:string;stage:string;status:string}){
  if(run.status!=='running')return run;
  // Guard concurrent executions via a compare-and-set lock.
- const now=new Date();const until=new Date(now.getTime()-90000).toISOString();
- const {data:locked,error:lockError}=await admin.from('agent_runs').update({locked_at:now.toISOString()}).eq('id',run.id).eq('status','running').or('locked_at.is.null,locked_at.lt.'+until).select('*').maybeSingle();
+ const now=new Date();const until=new Date(now.getTime()-180000).toISOString();
+ const {data:locked,error:lockError}=await admin.from('agent_runs').update({locked_at:now.toISOString()}).eq('id',run.id).eq('status','running').eq('stage',run.stage).or('locked_at.is.null,locked_at.lt.'+until).select('*').maybeSingle();
  if(lockError)throw new Error(lockError.message);if(!locked)return run;
  const requestId=run.request_id;
  try{
   const {data:req,error:requestError}=await admin.from('requests').select('*').eq('id',requestId).single();
   if(requestError||!req)throw new Error('Request could not be loaded');
-  await graph.invoke({stage:run.stage,requestId});
+  
   switch(run.stage){
    case 'analysis':{
-    const result=await analyze(req.original_prompt);
-    await admin.from('requests').update({title:result.title,category:result.category,requirements:result}).eq('id',requestId);
-    await event(run.id,requestId,'Requirement Agent','Extracted requirements for '+result.category,'gemini.generateContent','succeeded',{mandatory:result.mandatory.length,queries:result.search_queries.length});
+    await graph.invoke({stage:run.stage,requestId});
+    await event(run.id,requestId,'Requirement Agent','Extracted and persisted requirements','gemini.generateContent');
     break;
    }
    case 'planning':{
@@ -71,6 +70,7 @@ export async function advanceRun(run:{id:string;request_id:string;stage:string;s
       }
     }
     await event(run.id,requestId,'Outreach Agent','Generated '+(leads?.length||0)+' inquiry drafts for human approval','supabase.insert');
+    if(!leads?.length){await updateRun(run.id,{stage:'ranking',status:'running'});return {stage:'ranking',status:'running'};}
     await updateRun(run.id,{status:'awaiting_approval'});
     await admin.from('requests').update({status:'awaiting_approval'}).eq('id',requestId);
     return {stage:'approval',status:'awaiting_approval'};
@@ -104,4 +104,4 @@ export async function advanceRun(run:{id:string;request_id:string;stage:string;s
   return {stage:run.stage,status:'paused',error:message};
  }finally{await admin.from('agent_runs').update({locked_at:null}).eq('id',run.id);}
 }
-export async function resumeRun(requestId:string){const {data:run,error}=await admin.from('agent_runs').update({status:'running',last_error:null}).eq('request_id',requestId).in('status',['paused','awaiting_approval','awaiting_responses']).select('*').single();if(error)throw new Error(error.message);await admin.from('requests').update({status:'running'}).eq('id',requestId);return run;}
+export async function resumeRun(requestId:string){const {data:run,error}=await admin.from('agent_runs').update({status:'running',last_error:null}).eq('request_id',requestId).eq('status','paused').select('*').single();if(error)throw new Error(error.message);await admin.from('requests').update({status:'running'}).eq('id',requestId);return run;}
