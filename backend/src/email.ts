@@ -1,40 +1,171 @@
+import { createHash } from 'node:crypto';
 import nodemailer from 'nodemailer';
-import {ImapFlow} from 'imapflow';
-import {simpleParser} from 'mailparser';
-import {config} from './config.js';
-import {admin} from './db.js';
-export function smtpReady(){return Boolean(config.SMTP_USER&&config.SMTP_PASS);}
-export function imapReady(){return Boolean(config.IMAP_USER&&config.IMAP_PASS);}
-export async function sendApprovedEmail(outreach:{id:string;recipient:string;subject:string;body:string}){
- if(!smtpReady())throw new Error('SMTP credentials are not configured');
- const transporter=nodemailer.createTransport({host:config.SMTP_HOST,port:config.SMTP_PORT,secure:true,auth:{user:config.SMTP_USER,pass:config.SMTP_PASS},connectionTimeout:12000,socketTimeout:15000});
- // Message-ID is fixed per outreach record for tracing; do not blindly resend uncertain deliveries.
- const result=await transporter.sendMail({from:{name:config.EMAIL_FROM_NAME,address:config.SMTP_USER!},to:outreach.recipient,subject:outreach.subject,text:outreach.body,messageId:'<scoutai-'+outreach.id+'@scoutai.local>',headers:{'X-ScoutAI-Message':outreach.id}});
- return result.messageId;
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+import { config } from './config.js';
+import { admin, db, row } from './db.js';
+
+export const smtpReady = () => Boolean(config.SMTP_USER && config.SMTP_PASS);
+export const imapReady = () => Boolean(config.IMAP_USER && config.IMAP_PASS);
+export const mailReady = () => smtpReady() && imapReady() && config.SMTP_USER!.toLowerCase() === config.IMAP_USER!.toLowerCase();
+
+type Outgoing = {
+  id: string; recipient: string; subject: string; body: string; external_message_id: string;
+  parent_message_id: string | null;
+};
+
+function smtpTransport() {
+  return nodemailer.createTransport({
+    host: config.SMTP_HOST,
+    port: config.SMTP_PORT,
+    secure: config.SMTP_PORT === 465,
+    requireTLS: config.SMTP_PORT !== 465,
+    auth: { user: config.SMTP_USER, pass: config.SMTP_PASS },
+    connectionTimeout: 9000, greetingTimeout: 9000, socketTimeout: 14000, dnsTimeout: 7000,
+  });
 }
-export async function syncInbox(){
- if(!imapReady())throw new Error('IMAP credentials are not configured');
- const client=new ImapFlow({host:config.IMAP_HOST,port:config.IMAP_PORT,secure:true,auth:{user:config.IMAP_USER!,pass:config.IMAP_PASS!},logger:false});
- let imported=0;
- await client.connect();
- try{
-  const lock=await client.getMailboxLock('INBOX');
-  try{
-   const since=new Date(Date.now()-14*24*60*60*1000);
-   for await(const msg of client.fetch({since},{uid:true,source:true,envelope:true})){
-    if(!msg.source)continue;
-    const parsed=await simpleParser(msg.source);
-    const sender=parsed.from?.value[0]?.address?.toLowerCase();const text=parsed.text?.slice(0,12000);
-    if(!sender||!text)continue;
-    const refHeaders=[parsed.inReplyTo,...(Array.isArray(parsed.references)?parsed.references:[parsed.references])].filter(Boolean).join(' ');
-    const {data:outbound}=await admin.from('outreach_messages').select('id,request_id,listing_id,external_message_id,recipient').eq('recipient',sender).eq('status','sent').order('sent_at',{ascending:false}).limit(20);
-    const matched=outbound?.find(o=>o.external_message_id&&refHeaders.includes(o.external_message_id));
-    if(!matched)continue;
-    const externalId=parsed.messageId||'imap-uid-'+msg.uid+'-'+sender;
-    const {data:inserted,error}=await admin.from('supplier_responses').upsert({outreach_id:matched.id,request_id:matched.request_id,listing_id:matched.listing_id,external_message_id:externalId,body:text,status:'received'},{onConflict:'external_message_id',ignoreDuplicates:true}).select('id');
-    if(!error&&inserted?.length){imported++;await admin.from('listings').update({status:'responded'}).eq('id',matched.listing_id);}
-   }
-  }finally{lock.release();}
- }finally{await client.logout();}
- return {imported};
+function inboxClient() {
+  return new ImapFlow({
+    host: config.IMAP_HOST, port: config.IMAP_PORT, secure: true, disableAutoIdle: true,
+    connectionTimeout: 8000, greetingTimeout: 8000, socketTimeout: 10000,
+    auth: { user: config.IMAP_USER!, pass: config.IMAP_PASS! }, logger: false,
+  });
+}
+
+export async function checkMailbox() {
+  if (!mailReady()) return { configured: false, smtp: false, imap: false };
+  const transporter = smtpTransport();
+  const client = inboxClient();
+  client.on('error', () => { /* Connection result is returned by the active command. */ });
+  const timer = setTimeout(() => client.close(), 18000);
+  try {
+    const [smtp, imap] = await Promise.allSettled([
+      transporter.verify(),
+      (async () => {
+        await client.connect();
+        await client.mailboxOpen('INBOX');
+      })(),
+    ]);
+    return { configured: true, smtp: smtp.status === 'fulfilled', imap: imap.status === 'fulfilled' };
+  } finally {
+    clearTimeout(timer);
+    transporter.close();
+    client.close();
+  }
+}
+
+export async function processOutbox() {
+  if (!mailReady()) return { status: 'mailbox_not_configured' };
+  const domain = config.SMTP_USER!.split('@')[1];
+  if (!domain || !/^[a-z0-9.-]+$/i.test(domain)) return { status: 'mailbox_not_configured' };
+  const message: Outgoing | null = await row<Outgoing>(admin.rpc('scout_claim_message', {
+    p_daily: config.EMAIL_DAILY_LIMIT, p_domain: domain,
+  }));
+  if (!message?.id) return { status: 'idle' };
+  const transporter = smtpTransport();
+  let status = 'sent';
+  let messageError: string | null = null;
+  try {
+    const result = await transporter.sendMail({
+      from: { name: config.EMAIL_FROM_NAME, address: config.SMTP_USER! },
+      to: message.recipient,
+      subject: message.subject,
+      text: message.body,
+      messageId: message.external_message_id,
+      inReplyTo: message.parent_message_id ?? undefined,
+      references: message.parent_message_id ?? undefined,
+      headers: { 'Auto-Submitted': 'auto-generated', 'X-ScoutAI-Message': message.id },
+      disableFileAccess: true, disableUrlAccess: true,
+    });
+    if (!result.accepted.length) {
+      status = 'failed';
+      messageError = 'SMTP relay rejected the recipient';
+    }
+  } catch (error) {
+    const failure = error as { code?: string; command?: string };
+    const rejected = failure.code === 'EAUTH' || failure.code === 'EENVELOPE' ||
+      failure.command === 'RCPT TO' || failure.command === 'MAIL FROM';
+    status = rejected ? 'failed' : 'delivery_unknown';
+    messageError = rejected ? 'SMTP rejected authentication or the envelope' : 'SMTP delivery outcome is uncertain';
+  } finally {
+    transporter.close();
+  }
+  await db(admin.rpc('scout_finish_message', { p_id: message.id, p_state: status, p_error: messageError }));
+  return { status };
+}
+
+export function replyText(text: string) {
+  return text.split(/^\s*(?:On .+ wrote:|-{2,}\s*(?:Original Message|Forwarded message)\s*-{2,}|From:\s.*\nSent:)/mi, 1)[0]
+    .split('\n').filter(line => !line.trimStart().startsWith('>')).join('\n').trim().slice(0, 12000);
+}
+
+export function threadReferences(parent: string | undefined, references: string | string[] | undefined) {
+  const ids = [parent, ...(Array.isArray(references) ? references : [references])]
+    .flatMap(header => header?.match(/<[^<>\s]{1,250}>/g) ?? []);
+  return [...new Set(ids)].slice(0, 40);
+}
+
+export async function syncInbox() {
+  if (!mailReady()) return { imported: 0 };
+  const started = Date.now();
+  const since = new Date(started - 14 * 86400000).toISOString();
+  const pending = await db(admin.from('outreach_messages').select('id')
+    .in('status', ['sent', 'delivery_unknown', 'sending']).or('claimed_at.gte.' + since + ',sent_at.gte.' + since).limit(1));
+  if (!pending?.length) return { imported: 0 };
+  const key = 'imap:' + createHash('sha256').update(config.IMAP_HOST + '|' + config.IMAP_USER!.toLowerCase()).digest('hex');
+  const checkpoint = await db(admin.from('scout_worker_state').select('cursor_data').eq('name', key).maybeSingle());
+  const client = inboxClient();
+  let imported = 0;
+  const deadline = setTimeout(() => client.close(), 22000);
+  client.on('error', () => { /* Command errors are handled by the worker. */ });
+  try {
+    await client.connect();
+    const mailbox = await client.mailboxOpen('INBOX');
+    const validity = String(mailbox.uidValidity);
+    const saved = checkpoint?.cursor_data as { validity?: string; lastUid?: number } | undefined;
+    let lastUid = saved?.validity === validity && Number.isSafeInteger(saved.lastUid) ?
+      saved.lastUid! : Math.max(0, mailbox.uidNext - 150);
+    const stop = Math.min(mailbox.uidNext - 1, lastUid + 35);
+    if (stop <= lastUid) return { imported };
+    const messages = await client.fetchAll((lastUid + 1) + ':' + stop, {
+      uid: true, internalDate: true, size: true, envelope: true,
+    }, { uid: true });
+    let paused = false;
+    for (const message of messages.sort((a, b) => a.uid - b.uid)) {
+      if (Date.now() - started > 16500) {
+        paused = true;
+        break;
+      }
+      const sender = message.envelope?.from?.length === 1 ? message.envelope.from[0].address?.toLowerCase() : null;
+      if (sender && sender !== config.IMAP_USER!.toLowerCase() && message.size && message.size <= 2000000) {
+        const candidates = await db(admin.from('outreach_messages').select('id').eq('recipient', sender)
+          .in('status', ['sent', 'sending', 'delivery_unknown']).limit(1));
+        if (candidates?.length) {
+          const raw = await client.fetchOne(String(message.uid), { source: true }, { uid: true });
+          if (raw && raw.source) {
+            const parsed = await simpleParser(raw.source, { skipImageLinks: true, skipTextToHtml: true });
+            const auto = String(parsed.headers.get('auto-submitted') ?? 'no').toLowerCase();
+            const precedence = String(parsed.headers.get('precedence') ?? '').toLowerCase();
+            const refs = threadReferences(parsed.inReplyTo, parsed.references);
+            const body = replyText(parsed.text ?? '');
+            if (auto === 'no' && !['bulk', 'junk', 'list'].includes(precedence) && refs.length && body) {
+              const external = parsed.messageId?.slice(0, 255) || key + ':' + validity + ':' + message.uid;
+              const matched = await db(admin.rpc('scout_receive', {
+                p_sender: sender, p_parent: threadReferences(parsed.inReplyTo, undefined)[0] ?? null, p_refs: refs,
+                p_external: external, p_body: body, p_received: new Date(message.internalDate || started).toISOString(),
+              }));
+              if (matched) imported++;
+            }
+          }
+        }
+      }
+      lastUid = message.uid;
+    }
+    if (!paused) lastUid = stop;
+    await db(admin.from('scout_worker_state').upsert({ name: key, cursor_data: { validity, lastUid } }));
+    return { imported };
+  } finally {
+    clearTimeout(deadline);
+    client.close();
+  }
 }
