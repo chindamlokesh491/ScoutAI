@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePlan, validateQuote, type Quote, type Workstream } from './ai.js';
+import { z } from 'zod';
+import { normalizePlan, parseGeminiJson, validateQuote, type Quote, type Workstream } from './ai.js';
 import { replyText, threadReferences } from './email.js';
 import { quoteScore } from './ranking.js';
 
@@ -34,5 +35,22 @@ describe('sourcing evidence', () => {
       '<reply@example.invalid>', '<root@example.invalid>',
     ]);
     expect(replyText('Delivery in 5 days.\n\nOn Monday a buyer wrote:\n> My deadline is 2 days.')).toBe('Delivery in 5 days.');
+  });
+});
+
+describe('Gemini response validation', () => {
+  const plan = z.object({ workstreams: z.array(z.object({ category: z.string() })).min(1) });
+
+  it('accepts a valid structured plan', () => {
+    expect(parseGeminiJson(plan, '{"workstreams":[{"category":"Venue"}]}')).toEqual({
+      workstreams: [{ category: 'Venue' }],
+    });
+  });
+
+  it('makes malformed responses retryable without exposing model output', () => {
+    expect(() => parseGeminiJson(plan, 'unstructured detail from the user request'))
+      .toThrow('Gemini returned malformed JSON');
+    expect(() => parseGeminiJson(plan, '{"workstreams":[]}'))
+      .toThrow('Gemini output did not match the expected sourcing format');
   });
 });
