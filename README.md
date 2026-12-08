@@ -8,7 +8,7 @@ ScoutAI turns a free-text sourcing goal into a category-by-category research pla
 2. Follow the saved LangGraph plan, Tavily searches, source checks, and recovery events in the workspace.
 3. Review a recipient and the exact initial email. You can also authorize one clarification about that inquiry.
 4. Reopen the request from History or watch the Messages page. Supabase Cron advances the work even when the browser is closed.
-5. Compare listings by provider category, quote evidence, and hard requirement checks. WhatsApp links open a chat for manual contact.
+5. Compare confirmed quotes by provider category and review leads awaiting evidence. Other search results and mismatches can be expanded separately. WhatsApp links open a chat for manual contact.
 
 ## Local development
 

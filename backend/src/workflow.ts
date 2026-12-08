@@ -33,9 +33,9 @@ const outcomes = (stage: Outcome['stage'], status: string, events: Observation[]
 const running = (stage: Stage, observation: Observation, result?: object) =>
   outcomes(stage, 'running', [observation], result);
 
-async function listingsFor(requestId: string): Promise<Candidate[]> {
+async function listingsFor(requestId: string): Promise<Array<Candidate & { quote: unknown }>> {
   return (await db(admin.from('listings')
-    .select('id,name,workstream,website,email,phone,source_url,evidence,match_score,status')
+    .select('id,name,workstream,website,email,phone,source_url,evidence,match_score,status,quote')
     .eq('request_id', requestId).order('created_at').order('id'))) ?? [];
 }
 
@@ -134,9 +134,8 @@ const workflow = new StateGraph(State)
     const categories = [...new Set(searchTasks(request.plan, request.requirements).map(task => task.workstream.category))];
     const coverage = categories.map(category => {
       const candidates = listings.filter(listing => listing.workstream === category);
-      const best = candidates.filter(listing => listing.status !== 'requirement_mismatch').sort((a, b) =>
-        Number(b.status === 'confirmed_match') - Number(a.status === 'confirmed_match') ||
-        (b.match_score ?? -1) - (a.match_score ?? -1))[0];
+      const best = candidates.filter(listing => listing.status === 'confirmed_match' && listing.quote)
+        .sort((a, b) => (b.match_score ?? -1) - (a.match_score ?? -1))[0];
       return { category, candidates: candidates.length, best_evidence: best?.name ?? null, status: best?.status ?? 'unknown' };
     });
     return outcomes('completed', 'completed', [{

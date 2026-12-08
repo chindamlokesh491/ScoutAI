@@ -1,4 +1,29 @@
 import { expect, test } from '@playwright/test';
+import type { Listing } from '../frontend/src/lib/api';
+import { groupListings } from '../frontend/src/lib/listings';
+
+test('grades supplier quotes separately from discovery evidence', () => {
+  const listing: Listing = {
+    id: 'supplier', request_id: 'request', name: 'Laptop supplier', workstream: 'Hardware',
+    website: null, email: null, phone: null, source_url: 'https://supplier.example/laptops',
+    status: 'evidence_checked', match_score: 5, quote: null, created_at: '2026-01-01',
+  };
+  const lead = { ...listing, id: 'lead', email: 'sales@supplier.example',
+    evidence: { contact_source: listing.source_url, page_retrieved: true }, match_score: 8 };
+  const forum = { ...lead, id: 'forum', status: 'contacted', source_url: 'https://www.quora.com/question' };
+  const directory = { ...listing, id: 'directory', evidence: { source_type: 'directory' } };
+  const review = { ...lead, id: 'review', status: 'needs_review', quote: { availability: 'confirmed' }, match_score: 90 };
+  const match = { ...review, id: 'match', status: 'confirmed_match', match_score: 58 };
+  const mismatch = { ...review, id: 'mismatch', status: 'requirement_mismatch', match_score: 0 };
+  const legacy = { ...lead, id: 'legacy', status: 'confirmed_match' };
+
+  expect(groupListings([listing, lead, forum, directory, review, match, mismatch, legacy])).toEqual({
+    confirmed: [match],
+    leads: [review, lead, legacy],
+    other: [listing, forum, directory],
+    mismatches: [mismatch],
+  });
+});
 
 test('the built SPA opens the Google sign-in screen from a private route', async ({ page }) => {
   const exceptions: Error[] = [];
@@ -26,6 +51,10 @@ test.describe('authenticated production sourcing', () => {
     await expect(page.getByRole('heading', { name: 'Execution plan' })).toBeVisible({ timeout: 300000 });
     await expect(page.getByText('tavily.search', { exact: true }).first()).toBeVisible({ timeout: 360000 });
     await page.getByRole('button', { name: /listings/i }).click();
-    await expect(page.getByRole('link', { name: 'Source', exact: true }).first()).toBeVisible({ timeout: 450000 });
+    await expect(page.getByRole('heading', { name: 'Confirmed matches' })).toBeVisible({ timeout: 450000 });
+    const searchResults = page.getByText(/^Other search results \(\d+\)$/);
+    if (await searchResults.isVisible()) await searchResults.click();
+    await expect(page.getByRole('link', { name: 'Source', exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByText('Discovery evidence score')).toHaveCount(0);
   });
 });

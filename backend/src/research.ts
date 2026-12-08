@@ -8,7 +8,16 @@ import { preliminaryScore } from './ranking.js';
 const searchResult = z.object({
   title: z.string().optional(), url: z.string(), content: z.string().optional(),
 });
-const directoryDomains = ['indiamart.com', 'justdial.com', 'tradeindia.com', 'alibaba.com', 'linkedin.com', 'facebook.com', 'google.com', 'amazon.in', '99acres.com', 'magicbricks.com'];
+const referenceDomains = [
+  'indiamart.com', 'justdial.com', 'tradeindia.com', 'alibaba.com', 'linkedin.com',
+  'facebook.com', 'google.com', 'amazon.in', '99acres.com', 'magicbricks.com',
+  'quora.com', 'reddit.com',
+];
+
+function isReferenceHost(host: string) {
+  const normalized = host.replace(/\.$/, '');
+  return referenceDomains.some(domain => normalized === domain || normalized.endsWith('.' + domain));
+}
 
 function publicUrl(raw: string) {
   try {
@@ -58,7 +67,7 @@ export async function research(task: SearchTask) {
     const url = publicUrl(hit.url);
     if (!url) continue;
     const host = url.hostname.replace(/^www\./, '');
-    const directory = directoryDomains.some(domain => host === domain || host.endsWith('.' + domain));
+    const directory = isReferenceHost(host);
     const providerKey = (directory ? url.href : host) + '|' + task.workstream.category.toLowerCase();
     if (unique.has(providerKey)) continue;
     const content = hit.content?.slice(0, 1200) ?? '';
@@ -81,7 +90,10 @@ export type Candidate = {
 };
 
 export async function verifyCandidates(listings: Candidate[], retryAvailable: boolean) {
-  const eligible = listings.filter(item => publicUrl(item.source_url) && item.evidence?.source_type !== 'directory');
+  const eligible = listings.filter(item => {
+    const url = publicUrl(item.source_url);
+    return url && item.evidence?.source_type !== 'directory' && !isReferenceHost(url.hostname);
+  });
   const representative = new Map<string | null, Candidate>();
   for (const item of eligible) if (!representative.has(item.workstream)) representative.set(item.workstream, item);
   const urls = [...new Set([...representative.values(), ...eligible].map(item => item.source_url))].slice(0, 5);
@@ -91,7 +103,10 @@ export async function verifyCandidates(listings: Candidate[], retryAvailable: bo
   if (urls.length) {
     try {
       const result = await tavily('extract', { urls, extract_depth: 'basic' }, schema);
-      for (const item of result.results) contents.set(publicUrl(item.url)?.href ?? item.url, item.raw_content.slice(0, 30000));
+      for (const item of result.results) {
+        const url = publicUrl(item.url)?.href;
+        if (url && urls.includes(url)) contents.set(url, item.raw_content.slice(0, 30000));
+      }
     } catch (error) {
       if (error instanceof ToolError && (error.deferred || (retryAvailable && error.delay > 0))) throw error;
       failure = error instanceof ToolError ? error.message : 'Source extraction failed';
