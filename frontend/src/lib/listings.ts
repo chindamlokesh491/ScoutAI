@@ -1,5 +1,11 @@
 import type { Listing } from './api';
 
+export const LISTING_SCORE_THRESHOLD = 50;
+
+export function visibleListings(listings: Listing[]) {
+  return listings.filter(listing => listing.match_score != null && listing.match_score > LISTING_SCORE_THRESHOLD);
+}
+
 const referenceDomains = [
   'indiamart.com', 'justdial.com', 'tradeindia.com', 'alibaba.com', 'linkedin.com',
   'facebook.com', 'google.com', 'amazon.in', '99acres.com', 'magicbricks.com',
