@@ -11,7 +11,7 @@ const searchResult = z.object({
 const referenceDomains = [
   'indiamart.com', 'justdial.com', 'tradeindia.com', 'alibaba.com', 'linkedin.com',
   'facebook.com', 'google.com', 'amazon.in', '99acres.com', 'magicbricks.com',
-  'quora.com', 'reddit.com',
+  'quora.com', 'reddit.com', 'exportersindia.com', 'youtube.com', 'youtu.be', 'instagram.com',
 ];
 
 function isReferenceHost(host: string) {

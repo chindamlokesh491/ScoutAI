@@ -11,12 +11,11 @@
 .listing-group + .listing-group { margin-top: 24px; }
 .listing-tier + .listing-tier { margin-top: 24px; }
 .listing-tier > h3 { font-size: 16px; margin: 0 0 8px; }
-.listing-tier > p { margin: 0; }
+.listing-tier > p { margin: 0 0 14px; }
 .listing-group > h4 { color: #53617d; font-size: 13px; margin: 0; }
 .listing-card h5 { font-size: 15px; font-weight: 800; line-height: 1.4; margin: 0 0 3px; overflow-wrap: anywhere; }
-.listing-extra { border-top: 1px solid #e7ebf3; padding-top: 16px; }
-.listing-extra > summary { cursor: pointer; color: #384764; font-size: 14px; font-weight: 700; }
-.listing-extra[open] > summary { margin-bottom: 16px; }
+.listing-card .listing-mentions { margin-top: 10px; }
+.listing-mentions strong { display: block; color: #53617d; font-size: 12px; }
 .listing-card details, .execution-plan details { font-size: 13px; }
 .listing-card details summary, .execution-plan details summary { cursor: pointer; }
 .followup-option { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; margin: 10px 0; }

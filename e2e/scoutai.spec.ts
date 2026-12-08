@@ -1,32 +1,38 @@
 import { expect, test } from '@playwright/test';
-import type { Listing } from '../frontend/src/lib/api';
-import { groupListings, visibleListings } from '../frontend/src/lib/listings';
+import type { Listing, ListingRequest } from '../frontend/src/lib/api';
+import { groupListings } from '../frontend/src/lib/listings';
 
-test('grades supplier quotes separately from discovery evidence', () => {
-  const listing: Listing = {
-    id: 'supplier', request_id: 'request', name: 'Laptop supplier', workstream: 'Hardware',
-    website: null, email: null, phone: null, source_url: 'https://supplier.example/laptops',
-    status: 'evidence_checked', match_score: 5, quote: null, created_at: '2026-01-01',
+test('ranks direct suppliers by requirement evidence independently of their discovery score', () => {
+  const request: ListingRequest = {
+    title: 'Procurement of 300 laptops', original_prompt: 'Source 300 laptops with 16 GB RAM in Hyderabad',
+    category: 'Hardware procurement', requirements: { location: 'Hyderabad' },
+    plan: [{ category: 'Hardware', objective: 'Procure 300 laptops',
+      mandatory: ['Laptop configuration with 16 GB RAM', 'Quantity of 300 units'] }],
   };
-  const lead = { ...listing, id: 'lead', email: 'sales@supplier.example',
-    evidence: { contact_source: listing.source_url, page_retrieved: true }, match_score: 8 };
-  const forum = { ...lead, id: 'forum', status: 'contacted', source_url: 'https://www.quora.com/question' };
-  const directory = { ...listing, id: 'directory', evidence: { source_type: 'directory' } };
-  const review = { ...lead, id: 'review', status: 'needs_review', quote: { availability: 'confirmed' }, match_score: 90 };
-  const match = { ...review, id: 'match', status: 'confirmed_match', match_score: 58 };
-  const mismatch = { ...review, id: 'mismatch', status: 'requirement_mismatch', match_score: 0 };
-  const legacy = { ...lead, id: 'legacy', status: 'confirmed_match' };
+  const listing: Listing = {
+    id: 'supplier', request_id: 'request', name: 'Corporate laptop sales in Hyderabad', workstream: 'Hardware',
+    website: null, email: null, phone: null, source_url: 'https://supplier.example/laptops',
+    status: 'evidence_checked', match_score: 8, quote: null, created_at: '2026-01-01',
+  };
+  const product = { ...listing, id: 'product', name: '16GB RAM Lenovo laptop in Hyderabad', match_score: 5 };
+  const otherSpec = { ...listing, id: 'other-spec', name: '16-inch laptop with 8 GB RAM in Hyderabad' };
+  const forum = { ...product, id: 'forum', source_url: 'https://www.quora.com/question', match_score: 99 };
+  const directory = { ...product, id: 'directory', source_url: 'https://www.exportersindia.com/laptops' };
+  const rental = { ...product, id: 'rental', name: '16GB RAM laptop rentals in Hyderabad', status: 'contacted' };
+  const unrelated = { ...listing, id: 'unrelated', name: 'Business furniture sales in Hyderabad', match_score: 98 };
+  const match = { ...listing, id: 'match', status: 'confirmed_match', quote: { availability: 'confirmed' }, match_score: 50 };
+  const mismatch = { ...match, id: 'mismatch', status: 'requirement_mismatch' };
+  const listings = [listing, otherSpec, forum, directory, rental, unrelated, match, mismatch, product];
 
-  expect(groupListings([listing, lead, forum, directory, review, match, mismatch, legacy])).toEqual({
-    confirmed: [match],
-    leads: [review, lead, legacy],
-    other: [listing, forum, directory],
-    mismatches: [mismatch],
+  const results = groupListings(listings, request);
+  expect(results.confirmed).toEqual([match]);
+  expect(results.leads.map(item => item.id)).toEqual(['product', 'supplier']);
+  expect(results.leads[0].sourceMatch).toMatchObject({
+    required: ['Laptop configuration with 16 GB RAM'], location: 'Hyderabad',
   });
-  const atThreshold = { ...match, match_score: 50 };
-  const aboveThreshold = { ...match, match_score: 51 };
-  const unscored = { ...listing, match_score: null };
-  expect(visibleListings([atThreshold, aboveThreshold, lead, unscored, review])).toEqual([aboveThreshold, review]);
+  expect(results.leads[1].sourceMatch.required).toEqual([]);
+  expect(groupListings(listings.map(item => ({ ...item, request }))).leads.map(item => item.id))
+    .toEqual(['product', 'supplier']);
 });
 
 test('the built SPA opens the Google sign-in screen from a private route', async ({ page }) => {
@@ -55,12 +61,7 @@ test.describe('authenticated production sourcing', () => {
     await expect(page.getByRole('heading', { name: 'Execution plan' })).toBeVisible({ timeout: 300000 });
     await expect(page.getByText('tavily.search', { exact: true }).first()).toBeVisible({ timeout: 360000 });
     await page.getByRole('button', { name: /listings/i }).click();
-    await expect(page.getByText('Showing scores above 50/100')).toBeVisible();
-    const scores = page.locator('.match-score strong');
-    if (await scores.count() === 0) {
-      await expect(page.getByRole('heading', { name: 'No listings scored above 50 yet' })).toBeVisible();
-    } else {
-      for (const score of await scores.allTextContents()) expect(Number(score.split('/')[0])).toBeGreaterThan(50);
-    }
+    await expect(page.getByRole('heading', { name: 'Listing results' })).toBeVisible();
+    await expect(page.getByText('Discovery evidence score')).toHaveCount(0);
   });
 });

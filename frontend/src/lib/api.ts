@@ -1,7 +1,7 @@
 import { supabase } from './supabase';
 
 const base = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/$/, '');
-type PlanEntry = { category?: string; objective?: string; mandatory?: string[]; queries?: string[]; task?: string; agent?: string };
+type PlanEntry = { category?: string; objective?: string; mandatory?: string[]; optional?: string[]; queries?: string[]; task?: string; agent?: string };
 type Quote = {
   price?: number | null; currency?: string | null; price_basis?: string | null; availability?: string;
   delivery_days?: number | null; available_quantity?: number | null;
@@ -12,6 +12,7 @@ export type RequestItem = {
   id: string; title: string; original_prompt: string; status: string; created_at: string;
   category: string | null; requirements: Record<string,unknown> | null; plan: PlanEntry[] | null;
 };
+export type ListingRequest = Pick<RequestItem, 'title' | 'original_prompt' | 'category' | 'requirements' | 'plan'>;
 export type AgentRun = { id: string; request_id: string; stage: string; status: string; last_error: string | null };
 export type AgentEvent = {
   id: string; agent_name: string; event_type: string; summary: string; tool_name: string | null; status: string;
@@ -21,6 +22,7 @@ export type Listing = {
   id: string; request_id: string; name: string; workstream: string | null; website: string | null;
   email: string | null; phone: string | null; source_url: string; status: string; match_score: number | null;
   evidence?: { excerpt?: string; contact_source?: string; source_type?: string; page_retrieved?: boolean };
+  request?: ListingRequest | null;
   quote: Quote | null; created_at: string;
 };
 export type Approval = {

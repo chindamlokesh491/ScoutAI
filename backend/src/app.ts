@@ -104,7 +104,9 @@ routes.post('/requests/:id/resume', route(async (req, res) => {
 }));
 
 routes.get('/listings', route(async (req, res) => {
-  const listings = await db(req.dataClient.from('listings').select('*').order('created_at', { ascending: false }).limit(200));
+  const listings = await db(req.dataClient.from('listings')
+    .select('*,request:requests(title,original_prompt,category,requirements,plan)')
+    .order('created_at', { ascending: false }).limit(200));
   res.json({ listings });
 }));
 
