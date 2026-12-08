@@ -39,6 +39,10 @@ test('the built SPA opens the Google sign-in screen from a private route', async
   const exceptions: Error[] = [];
   page.on('pageerror', error => exceptions.push(error));
   await page.goto('/requests/10000000-0000-4000-8000-000000000001');
+  const wordmark = page.locator('.login-brand .brand-wordmark');
+  await expect(wordmark).toHaveText('scoutai.');
+  await expect(wordmark).toHaveCSS('color', 'rgb(21, 33, 59)');
+  await expect(wordmark.locator('.accent')).toHaveCSS('color', 'rgb(79, 70, 212)');
   await expect(page.getByRole('heading', { name: /from what you need/i })).toBeVisible();
   await expect(page.getByRole('button', { name: /continue with google/i })).toBeVisible();
   if (!process.env.SCOUTAI_E2E_URL) {
