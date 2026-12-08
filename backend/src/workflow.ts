@@ -61,12 +61,11 @@ export async function advanceRun(run:{id:string;request_id:string;stage:string;s
    }
    case 'approval':{
     const {data:leads}=await admin.from('listings').select('*').eq('request_id',requestId).not('email','is',null).limit(config.MAX_EMAILS_PER_REQUEST);
-    const existing=await admin.from('outreach_approvals').select('id').eq('request_id',requestId).limit(1);
-    if(!existing.data?.length){
+    {
       for(const lead of leads||[]){
        const subject='Sourcing inquiry: '+req.title;
        const body='Hello,\n\nI am an AI sourcing assistant helping a buyer research potential providers.\n\nRequirement: '+req.original_prompt+'\n\nCould you confirm availability, your best quotation, delivery timeline, and applicable terms? Please reply to this email with details.\n\nThank you,\nScoutAI Sourcing Assistant';
-       const {error}=await admin.from('outreach_approvals').insert({request_id:requestId,listing_id:lead.id,recipient:lead.email,subject,body,status:'pending'});if(error)throw new Error(error.message);
+       const {error}=await admin.from('outreach_approvals').upsert({request_id:requestId,listing_id:lead.id,recipient:lead.email.toLowerCase(),subject,body,status:'pending'},{onConflict:'request_id,listing_id',ignoreDuplicates:true});if(error)throw new Error(error.message);
       }
     }
     await event(run.id,requestId,'Outreach Agent','Generated '+(leads?.length||0)+' inquiry drafts for human approval','supabase.insert');
@@ -97,7 +96,7 @@ export async function advanceRun(run:{id:string;request_id:string;stage:string;s
   if(stage==='completed')await admin.from('requests').update({status:'completed'}).eq('id',requestId);
   return {stage,status:stage==='completed'?'completed':'running'};
  }catch(e){
-  const message=(e as Error).message;
+  const message=e instanceof Error?e.message:'Database or tool operation failed';
   await event(run.id,requestId,'Orchestrator','Stage '+run.stage+' failed: '+message,null,'failed').catch(()=>{});
   await updateRun(run.id,{status:'paused',last_error:message});
   await admin.from('requests').update({status:'paused'}).eq('id',requestId);

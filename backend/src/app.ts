@@ -43,7 +43,7 @@ async function decide(req:AuthRequest,res:Response,status:'approved'|'rejected')
 reqs.post('/approvals/:id/approve',asyncRoute((req,res)=>decide(req,res,'approved')));
 reqs.post('/approvals/:id/reject',asyncRoute((req,res)=>decide(req,res,'rejected')));
 reqs.get('/messages',asyncRoute(async(req,res)=>{const {data:owned,error}=await admin.from('requests').select('id').eq('user_id',req.userId);if(error)throw error;const ids=(owned||[]).map(x=>x.id);if(!ids.length){res.json({outgoing:[],incoming:[]});return;}const [outgoing,incoming]=await Promise.all([admin.from('outreach_messages').select('*').in('request_id',ids).order('created_at',{ascending:false}).limit(100),admin.from('supplier_responses').select('*').in('request_id',ids).order('created_at',{ascending:false}).limit(100)]);if(outgoing.error||incoming.error)throw outgoing.error||incoming.error;res.json({outgoing:outgoing.data,incoming:incoming.data});}));
-reqs.post('/requests/:id/sync',asyncRoute(async(req,res)=>{await ownedRequest(String(req.params.id),req.userId);if(!imapReady())throw new HttpError(503,'IMAP is not configured');const result=await syncInbox();await processReplies(5);res.json(result);}));
+
 
 export async function processOutbox(limit=5){
  const {data,error}=await admin.from('outreach_messages').select('*').eq('status','queued').order('created_at',{ascending:true}).limit(limit);if(error)throw error;
@@ -72,7 +72,7 @@ export async function processReplies(limit=5){
    const {data:req}=await admin.from('requests').select('original_prompt,requirements').eq('id',reply.request_id).single();
    const analysis=await extractReply(reply.body,req?.original_prompt||'');
    
-   const ranked=quoteScore(analysis,req?.requirements||{},50);
+   const ranked=quoteScore(analysis,req?.requirements||{},0);
    const saved=await admin.from('listings').update({status:ranked.status,quote:{...analysis,factors:ranked.factors},match_score:ranked.score}).eq('id',reply.listing_id);if(saved.error)throw saved.error;
    const {data:run}=await admin.from('agent_runs').select('id').eq('request_id',reply.request_id).maybeSingle();
    if(run)await event(run.id,reply.request_id,'Response Agent','Extracted supplier quotation and updated evidence-based score','gemini.generateContent','succeeded',{status:ranked.status,score:ranked.score});
@@ -85,11 +85,11 @@ export async function processReplies(limit=5){
 app.post('/api/internal/tick',async(req,res,next)=>{try{
  const secret=req.headers['x-cron-secret'];if(!config.CRON_SECRET||secret!==config.CRON_SECRET)throw new HttpError(401,'Unauthorized worker');
  const {data:runs,error}=await admin.from('agent_runs').select('*').eq('status','running').order('created_at',{ascending:true}).limit(5);if(error)throw error;
- let advanced=0;for(const run of runs||[]){await advanceRun(run);advanced++;}
- const outbox=await processOutbox(5);
+ let advanced=0;for(const run of (runs||[]).slice(0,1)){await advanceRun(run);advanced++;}
+ const outbox=await processOutbox(1);
  let inbox:{imported:number}|{error:string}={imported:0};
  if(imapReady()){try{inbox=await syncInbox();}catch(e){inbox={error:(e as Error).message};}}
- const replies=await processReplies(5);
+ const replies=await processReplies(1);
  const waiting=await admin.from('agent_runs').select('*').eq('status','awaiting_responses').limit(10);
  for(const run of waiting.data||[]){const {data:messages}=await admin.from('outreach_messages').select('id,status,sent_at').eq('request_id',run.request_id);const {data:responses}=await admin.from('supplier_responses').select('outreach_id,status').eq('request_id',run.request_id);if(messages&&responses&&messages.every(m=>['failed','delivery_unknown'].includes(m.status)||(m.status==='sent'&&(responses.some(r=>r.outreach_id===m.id&&r.status==='processed')||(m.sent_at&&Date.now()-Date.parse(m.sent_at)>48*3600000))))){await admin.from('agent_runs').update({stage:'ranking',status:'running'}).eq('id',run.id).eq('status','awaiting_responses');await event(run.id,run.request_id,'Response Agent','Reply window closed or all replies processed; ranking available evidence');}}
  res.json({advanced,outbox,inbox,replies});

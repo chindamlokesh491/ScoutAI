@@ -20,5 +20,6 @@ export async function research(queries:string[],limit=config.MAX_SEARCH_CALLS_PE
   }catch(e){observations.push('Query '+count+' failed: '+(e as Error).message);}
  }
  const seen=new Set<string>();const unique=leads.filter(l=>{const k=l.source_url.toLowerCase();if(seen.has(k))return false;seen.add(k);return true;});
+ if(count>0&&observations.every(o=>o.includes(' failed:')))throw new Error('All research queries failed: '+observations.join('; '));
  return {leads:unique.slice(0,20),queries:count,observations};
 }
