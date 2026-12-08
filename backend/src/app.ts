@@ -6,6 +6,7 @@ import {config} from './config.js';
 import {startRun,advanceRun,resumeRun,event} from './workflow.js';
 import {sendApprovedEmail,syncInbox,imapReady,smtpReady} from './email.js';
 import {extractReply} from './ai.js';
+import {quoteScore} from './ranking.js';
 type AuthRequest=Request&{userId:string};
 export const app=express();app.disable('x-powered-by');app.use(helmet());app.use(cors({origin:config.FRONTEND_URL.split(',').map(s=>s.trim()),credentials:false}));app.use(express.json({limit:'100kb'}));
 app.get('/api/health',(_req,res)=>res.json({ok:true,service:'ScoutAI API'}));
@@ -68,10 +69,14 @@ export async function processReplies(limit=5){
  for(const reply of data||[]){
   const {data:claim}=await admin.from('supplier_responses').update({status:'processing'}).eq('id',reply.id).eq('status','received').select('*').maybeSingle();if(!claim)continue;
   try{
-   const {data:req}=await admin.from('requests').select('original_prompt').eq('id',reply.request_id).single();
+   const {data:req}=await admin.from('requests').select('original_prompt,requirements').eq('id',reply.request_id).single();
    const analysis=await extractReply(reply.body,req?.original_prompt||'');
-   await admin.from('supplier_responses').update({status:'processed',extracted_data:analysis}).eq('id',reply.id);
-   await admin.from('listings').update({status:analysis.availability==='confirmed'?'responded':'needs_review',quote:analysis}).eq('id',reply.listing_id);
+   
+   const ranked=quoteScore(analysis,req?.requirements||{},50);
+   const saved=await admin.from('listings').update({status:ranked.status,quote:{...analysis,factors:ranked.factors},match_score:ranked.score}).eq('id',reply.listing_id);if(saved.error)throw saved.error;
+   const {data:run}=await admin.from('agent_runs').select('id').eq('request_id',reply.request_id).maybeSingle();
+   if(run)await event(run.id,reply.request_id,'Response Agent','Extracted supplier quotation and updated evidence-based score','gemini.generateContent','succeeded',{status:ranked.status,score:ranked.score});
+   const done=await admin.from('supplier_responses').update({status:'processed',extracted_data:analysis}).eq('id',reply.id);if(done.error)throw done.error;
    processed++;
   }catch(e){failed++;await admin.from('supplier_responses').update({status:'failed',last_error:(e as Error).message.slice(0,400)}).eq('id',reply.id);}
  }
