@@ -3,7 +3,7 @@ import {NavLink,Route,Routes,useNavigate,useParams,useSearchParams,Link} from 'r
 import {supabase} from './lib/supabase';
 import {api,type Listing,type RequestDetail,type RequestItem,type MessagesData,type SettingsData} from './lib/api';
 import {groupListings, type ListingLead} from './lib/listings';
-import {Activity,ArrowRight,ArrowUpRight,Bot,Check,CheckCircle2,ChevronRight,Compass,ExternalLink,FileText,GitBranch,History,Inbox,LayoutDashboard,LoaderCircle,LogOut,Menu,Plus,Search,Settings as SettingsIcon,ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,X} from 'lucide-react';
+import {Activity,ArrowRight,ArrowUpRight,Bot,Check,CheckCircle2,ChevronRight,Compass,ExternalLink,FileText,GitBranch,History,Inbox,LayoutDashboard,LoaderCircle,LogOut,Menu,Plus,Search,Settings as SettingsIcon,ShieldCheck,SlidersHorizontal,Sparkles,Square,TriangleAlert,X} from 'lucide-react';
 import type {Session} from '@supabase/supabase-js';
 
 const nav=[{path:'/',label:'Overview',icon:LayoutDashboard},{path:'/new',label:'New request',icon:Plus},{path:'/listings',label:'Listings',icon:Search},{path:'/approvals',label:'Approvals',icon:ShieldCheck},{path:'/messages',label:'Messages',icon:Inbox},{path:'/history',label:'History',icon:History},{path:'/settings',label:'Settings',icon:SettingsIcon}];
@@ -35,7 +35,64 @@ async function login() {
 function Overview(){const [items,setItems]=useState<RequestItem[]>([]);const [error,setError]=useState('');const [loading,setLoading]=useState(true);useEffect(()=>{void api<{requests:RequestItem[]}>('/requests').then(d=>setItems(d.requests)).catch(e=>setError(e.message)).finally(()=>setLoading(false));},[]);const active=items.filter(x=>!['completed','failed','cancelled'].includes(x.status)).length;return <><div className="page-head"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Good to have you here <span className="wave">✦</span></h1><p className="muted">Everything your sourcing agents are working on, in one place.</p></div><Link className="primary-button" to="/new"><Plus size={18}/>New request</Link></div><div className="stat-grid"><div className="stat-card"><span>All requests</span><strong>{items.length}</strong><FileText size={22}/></div><div className="stat-card"><span>In progress</span><strong>{active}</strong><Activity size={22}/></div><div className="stat-card"><span>Completed</span><strong>{items.filter(x=>x.status==='completed').length}</strong><CheckCircle2 size={22}/></div></div><section className="section-card"><div className="section-header"><div><h2>Recent requests</h2><p className="muted">Open a request to see live agent activity and discovered listings.</p></div></div>{error&&<ErrorNotice message={error}/>} {loading?<div className="empty"><LoaderCircle className="spin"/>Loading requests…</div>:items.length===0?<div className="empty"><span className="empty-icon"><Search size={25}/></span><h3>No requests yet</h3><p>Tell ScoutAI what you need and let your agents get to work.</p><Link to="/new" className="primary-button"><Plus size={17}/>Create first request</Link></div>:<div className="request-list">{items.map(item=><Link className="request-row" to={'/requests/'+item.id} key={item.id}><span className="item-icon"><GitBranch size={19}/></span><div className="grow"><strong>{item.title}</strong><span>{clock(item.created_at)}</span></div><Status value={item.status}/><ChevronRight size={19}/></Link>)}</div>}</section></>;}
 function NewRequest(){const navigate=useNavigate();const [prompt,setPrompt]=useState('');const submission=useRef<{prompt:string;key:string}|null>(null);const [busy,setBusy]=useState(false);const [error,setError]=useState('');async function create(e:FormEvent){e.preventDefault();if(prompt.trim().length<12){setError('Please describe your requirements in at least 12 characters.');return;}setBusy(true);setError('');try{const clean=prompt.trim();if(submission.current?.prompt!==clean)submission.current={prompt:clean,key:crypto.randomUUID()};const r=await api<{request:RequestItem}>('/requests',{method:'POST',body:JSON.stringify({prompt:clean,idempotencyKey:submission.current.key})});navigate('/requests/'+r.request.id);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}return <><div className="page-head"><div><div className="eyebrow">NEW SOURCING MISSION</div><h1>What can we find for you?</h1><p className="muted">No fixed forms or categories. Explain your goal in your own words.</p></div></div><form className="prompt-card" onSubmit={e=>void create(e)}><div className="prompt-heading"><span className="prompt-spark"><Sparkles size={20}/></span><strong>Describe your requirements</strong></div><textarea aria-label="Describe your requirements" maxLength={5000} rows={8} value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder="For example: I need 300 business laptops with 16GB RAM, 512GB SSD, 3-year warranty, delivered to Hyderabad in 15 days. Budget ₹45,000 each…"/><div className="prompt-bottom"><span>{prompt.length}/5000 characters</span><button className="primary-button" disabled={busy||prompt.trim().length<12}>{busy?'Creating request…':'Create mission'}<ArrowRight size={18}/></button></div></form>{error&&<ErrorNotice message={error} onClear={()=>setError('')}/>}<div className="examples"><div className="eyebrow">TRY AN EXAMPLE</div><div className="example-grid">{examples.map((p,i)=><button key={p} className="example-card" onClick={()=>setPrompt(p)}><span>{['⌘','⌂','✧'][i]}</span><p>{p}</p><ArrowUpRight size={17}/></button>)}</div></div></>;}
 function WorkspaceRoute(){const {id}=useParams();return id?<Workspace key={id} id={id}/>:null;}
-function Workspace({id}:{id:string}){const [data,setData]=useState<RequestDetail|null>(null);const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [loadError,setLoadError]=useState('');const inFlight=useRef(false);const [tab,setTab]=useState<'workflow'|'listings'|'approvals'>('workflow');const refresh=useCallback(async()=>{if(inFlight.current)return;inFlight.current=true;try{const r=await api<RequestDetail>('/requests/'+id);setData(r);setLoadError('');}catch(e){setLoadError((e as Error).message);}finally{inFlight.current=false;}},[id]);useEffect(()=>{void refresh();const interval=setInterval(()=>void refresh(),5000);return()=>clearInterval(interval);},[refresh]);async function action(path:string,body?:object){setBusy(true);setError('');try{await api(path,{method:'POST',body:JSON.stringify(body||{})});await refresh();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}if(!data)return loadError?<ErrorNotice message={loadError}/>:<div className="empty"><LoaderCircle className="spin"/>Loading mission…</div>;const r=data.request;const run=data.run;const listingResults=groupListings(data.listings,r);return <><div className="breadcrumb"><Link to="/">Dashboard</Link><ChevronRight size={15}/>Mission</div><div className="page-head"><div><div className="eyebrow">SOURCING MISSION</div><h1>{r.title}</h1><p className="muted">{r.original_prompt}</p></div><Status value={r.status}/></div><div className="mission-grid"><div className="info-card"><span>Agent stage</span><strong>{run?label(run.stage):'Not started'}</strong></div><div className="info-card"><span>Discovered listings</span><strong>{data.listings.length}</strong></div><div className="info-card"><span>Pending approvals</span><strong>{data.approvals.filter(x=>x.status==='pending').length}</strong></div></div><div className="mission-actions">{!run&&<button className="primary-button" onClick={()=>void action('/requests/'+id+'/start')} disabled={busy}>{busy?'Starting…':'Start agents'}<ArrowRight size={17}/></button>}{run&&run.status==='running'&&<button className="secondary-button" onClick={()=>void action('/requests/'+id+'/advance')} disabled={busy}><Activity size={17}/>Run next step</button>}{run?.status==='paused'&&<button className="secondary-button" disabled={busy} onClick={()=>void action('/requests/'+id+'/resume')}>Resume agents</button>}{run?.stage==='approval'&&<span className="muted">Approve relevant outreach drafts below to continue automatically.</span>}{run?.stage==='responses'&&<span className="muted">Supplier replies are collected by the background worker.</span>}</div>{error&&<ErrorNotice message={error} onClear={()=>setError('')}/>} {loadError&&<ErrorNotice message={loadError}/>}<div className="tabs"><button className={tab==='workflow'?'selected':''} onClick={()=>setTab('workflow')}><GitBranch size={17}/>Agent workflow</button><button className={tab==='listings'?'selected':''} onClick={()=>setTab('listings')}><Search size={17}/>Listings <span className="tab-count">{listingResults.confirmed.length+listingResults.leads.length}</span></button><button className={tab==='approvals'?'selected':''} onClick={()=>setTab('approvals')}><ShieldCheck size={17}/>Approvals <span className="tab-count">{data.approvals.filter(a=>a.status==='pending').length}</span></button><Link className="secondary-button" to={'/messages?requestId='+id}><Inbox size={17}/>Messages</Link></div>{tab==='workflow'?<div className="two-columns"><section className="section-card"><div className="section-header"><div><h2>Execution graph</h2><p className="muted">Current stage and saved progress.</p></div></div>{r.plan&&<Plan items={r.plan}/>}<div className="stage-list">{stages.map((s,i)=>{const index=run?stages.indexOf(run.stage):-1;const completed=s==='completed'&&run?.status==='completed';return <div key={s} className="stage"><span className={'stage-icon '+(completed?'done':index===i?'current':'')}>{completed?<Check size={16}/>:index===i?<LoaderCircle size={16}/>:String(i+1)}</span><div><strong>{label(s)}</strong><p>{completed?'Completed':index===i?label(run?.status||'running'):index>i?'Stage passed':'Waiting to start'}</p></div></div>;})}</div></section><section className="section-card"><div className="section-header"><div><h2>Activity trace</h2><p className="muted">Agent actions, tools, observations and errors.</p></div></div><div className="event-list">{data.events.length===0?<div className="empty small"><Bot size={25}/><p>Agent observations will appear here after execution starts.</p></div>:data.events.map(e=><div className="event" key={e.id}><span className={'event-dot '+(e.status==='failed'?'red':'')}/><div><div className="event-meta"><strong>{e.agent_name}</strong><span>{clock(e.created_at)}</span></div><p>{e.summary}</p>{e.details&&Object.keys(e.details).length>0&&<details><summary>Tool observations</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(e.details,null,2)}</pre></details>}{e.tool_name&&<span className="tool-pill"><SlidersHorizontal size={12}/>{e.tool_name}</span>}{e.status==='failed'&&<span className="event-error">Error recorded</span>}</div></div>)}</div></section></div>:tab==='listings'?<ListingGrid results={listingResults}/>:<ApprovalList approvals={data.approvals} onUpdate={()=>void refresh()} />}{run?.last_error&&<ErrorNotice message={run.last_error}/>}</>;}
+function Workspace({id}:{id:string}) {
+  const [data,setData] = useState<RequestDetail|null>(null);
+  const [error,setError] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [loadError,setLoadError] = useState('');
+  const [tab,setTab] = useState<'workflow'|'listings'|'approvals'>('workflow');
+  const latestFetch = useRef(0);
+  const inFlight = useRef(false);
+
+  const refresh = useCallback(async (force = false) => {
+    if (inFlight.current && !force) return;
+    const fetchId = ++latestFetch.current;
+    inFlight.current = true;
+    try {
+      const result = await api<RequestDetail>('/requests/'+id);
+      if (fetchId === latestFetch.current) {
+        setData(result);
+        setLoadError('');
+      }
+    } catch (error) {
+      if (fetchId === latestFetch.current) setLoadError((error as Error).message);
+    } finally {
+      if (fetchId === latestFetch.current) inFlight.current = false;
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void refresh();
+    const interval = setInterval(() => void refresh(), 5000);
+    return () => clearInterval(interval);
+  }, [refresh]);
+
+  async function action(path: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await api(path, { method: 'POST' });
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      await refresh(true);
+      setBusy(false);
+    }
+  }
+
+  if (!data) return loadError ? <ErrorNotice message={loadError}/> :
+    <div className="empty"><LoaderCircle className="spin"/>Loading mission…</div>;
+
+  const r = data.request;
+  const run = data.run;
+  const listingResults = groupListings(data.listings, r);
+  const paused = run?.status === 'paused';
+  const canStop = run && ['running', 'awaiting_approval', 'awaiting_responses'].includes(run.status);
+    return <><div className="breadcrumb"><Link to="/">Dashboard</Link><ChevronRight size={15}/>Mission</div><div className="page-head"><div><div className="eyebrow">SOURCING MISSION</div><h1>{r.title}</h1><p className="muted">{r.original_prompt}</p></div><Status value={r.status}/></div><div className="mission-grid"><div className="info-card"><span>Agent stage</span><strong>{run?label(run.stage):'Not started'}</strong></div><div className="info-card"><span>Discovered listings</span><strong>{data.listings.length}</strong></div><div className="info-card"><span>Pending approvals</span><strong>{data.approvals.filter(x=>x.status==='pending').length}</strong></div></div><div className="mission-actions">{!run&&<button className="primary-button" onClick={()=>void action('/requests/'+id+'/start')} disabled={busy}>{busy?'Starting…':'Start agents'}<ArrowRight size={17}/></button>}{run&&run.status==='running'&&<button className="secondary-button" onClick={()=>void action('/requests/'+id+'/advance')} disabled={busy}><Activity size={17}/>Run next step</button>}{canStop && <button className="secondary-button" disabled={busy} onClick={() => void action('/requests/'+id+'/pause')}><Square size={15}/>Stop agents</button>}
+    {paused && <><button className="secondary-button" disabled={busy} onClick={() => void action('/requests/'+id+'/resume')}>Resume agents</button>
+      <span className="muted">Agents are paused. Queued emails stay on hold. Emails already sending may still go out.</span></>}
+    {run?.status === 'awaiting_approval' && <span className="muted">Approve relevant outreach drafts below to continue automatically.</span>}
+    {run?.status === 'awaiting_responses' && <span className="muted">Supplier replies are collected by the background worker.</span>}</div>{error&&<ErrorNotice message={error} onClear={()=>setError('')}/>} {loadError&&<ErrorNotice message={loadError}/>}<div className="tabs"><button className={tab==='workflow'?'selected':''} onClick={()=>setTab('workflow')}><GitBranch size={17}/>Agent workflow</button><button className={tab==='listings'?'selected':''} onClick={()=>setTab('listings')}><Search size={17}/>Listings <span className="tab-count">{listingResults.confirmed.length+listingResults.leads.length}</span></button><button className={tab==='approvals'?'selected':''} onClick={()=>setTab('approvals')}><ShieldCheck size={17}/>Approvals <span className="tab-count">{data.approvals.filter(a=>a.status==='pending').length}</span></button><Link className="secondary-button" to={'/messages?requestId='+id}><Inbox size={17}/>Messages</Link></div>{tab==='workflow'?<div className="two-columns"><section className="section-card"><div className="section-header"><div><h2>Execution graph</h2><p className="muted">Current stage and saved progress.</p></div></div>{r.plan&&<Plan items={r.plan}/>}<div className="stage-list">{stages.map((s,i)=>{const index=run?stages.indexOf(run.stage):-1;const completed=s==='completed'&&run?.status==='completed';return <div key={s} className="stage"><span className={'stage-icon '+(completed?'done':index===i?'current':'')}>{completed?<Check size={16}/>:index===i?<LoaderCircle size={16}/>:String(i+1)}</span><div><strong>{label(s)}</strong><p>{completed?'Completed':index===i?label(run?.status||'running'):index>i?'Stage passed':'Waiting to start'}</p></div></div>;})}</div></section><section className="section-card"><div className="section-header"><div><h2>Activity trace</h2><p className="muted">Agent actions, tools, observations and errors.</p></div></div><div className="event-list">{data.events.length===0?<div className="empty small"><Bot size={25}/><p>Agent observations will appear here after execution starts.</p></div>:data.events.map(e=><div className="event" key={e.id}><span className={'event-dot '+(e.status==='failed'?'red':'')}/><div><div className="event-meta"><strong>{e.agent_name}</strong><span>{clock(e.created_at)}</span></div><p>{e.summary}</p>{e.details&&Object.keys(e.details).length>0&&<details><summary>Tool observations</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(e.details,null,2)}</pre></details>}{e.tool_name&&<span className="tool-pill"><SlidersHorizontal size={12}/>{e.tool_name}</span>}{e.status==='failed'&&<span className="event-error">Error recorded</span>}</div></div>)}</div></section></div>:tab==='listings'?<ListingGrid results={listingResults}/>:<ApprovalList approvals={data.approvals} paused={paused} onUpdate={()=>void refresh()} />}{run?.last_error&&<ErrorNotice message={run.last_error}/>}</>;}
 function Plan({items}:{items: NonNullable<RequestItem['plan']>}) {
   return <div className="execution-plan"><h3>Execution plan</h3>{items.map((item, index) =>
     <div key={index}>
@@ -128,7 +185,7 @@ function ListingGrid({results}:{results: ReturnType<typeof groupListings>}) {
   </section>;
 }
 
-function ApprovalList({approvals,onUpdate}:{approvals: RequestDetail['approvals'];onUpdate:()=>void}) {
+function ApprovalList({approvals,onUpdate,paused = false}:{approvals: RequestDetail['approvals'];onUpdate:()=>void;paused?:boolean}) {
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
   const [followups,setFollowups] = useState<Record<string, boolean>>({});
@@ -150,7 +207,8 @@ function ApprovalList({approvals,onUpdate}:{approvals: RequestDetail['approvals'
     <div className="approval-list">{approvals.map(approval => <article className="approval-card" key={approval.id}>
       <div className="approval-top"><strong>To: {approval.recipient}</strong><Status value={approval.status}/></div>
       <strong>{approval.subject}</strong><p>{approval.body}</p>
-      {approval.status === 'pending' ? <>
+      {approval.status === 'pending' && paused && <small>Resume agents to decide on this draft.</small>}
+      {approval.status === 'pending' && !paused && <>
         <label className="followup-option"><input type="checkbox" checked={Boolean(followups[approval.id])}
           onChange={event => setFollowups({ ...followups, [approval.id]: event.target.checked })}/>
           Allow one clarification about this inquiry after the supplier replies
@@ -159,7 +217,8 @@ function ApprovalList({approvals,onUpdate}:{approvals: RequestDetail['approvals'
           <button className="primary-button" disabled={Boolean(busy)} onClick={() => void decide(approval.id,'approve')}><Check size={16}/>Approve outreach</button>
           <button className="secondary-button" disabled={Boolean(busy)} onClick={() => void decide(approval.id,'reject')}><X size={16}/>Reject</button>
         </div>
-      </> : approval.status === 'approved' && <small>{approval.allow_followup ? 'One clarification allowed' : 'Initial email only'}</small>}
+      </>}
+      {approval.status === 'approved' && <small>{approval.allow_followup ? 'One clarification allowed' : 'Initial email only'}</small>}
     </article>)}</div>
   </section>;
 }

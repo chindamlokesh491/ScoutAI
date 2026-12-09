@@ -10,6 +10,10 @@ describe('API entry points', () => {
   it.each(['/api/requests', '/api/listings', '/api/messages', '/api/settings'])('requires authentication for %s', async path => {
     await request(app).get(path).expect(401, { error: 'Sign in required' });
   });
+  it('requires authentication to stop a run', async () => {
+    await request(app).post('/api/requests/10000000-0000-4000-8000-000000000001/pause')
+      .expect(401, { error: 'Sign in required' });
+  });
   it.each(['/api/internal/tick', '/api/internal/mail-check'])('requires the worker secret for %s', async path => {
     await request(app).post(path).set('Authorization', 'Bearer invalid')
       .set('x-cron-secret', 'wrong-secret').expect(401, { error: 'Unauthorized worker' });

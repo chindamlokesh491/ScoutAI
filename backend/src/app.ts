@@ -96,6 +96,13 @@ routes.post('/requests/:id/advance', route(async (req, res) => {
   res.json({ result: await advanceRun(request.id) });
 }));
 
+routes.post('/requests/:id/pause', route(async (req, res) => {
+  const request = await ownedRequest(req);
+  const run = await row<{ id: string; status: string }>(admin.rpc('scout_pause', { p_request: request.id, p_user: req.userId }));
+  if (!run?.id) throw new HttpError(409, 'This request cannot be stopped');
+  res.json({ run: { id: run.id, status: run.status } });
+}));
+
 routes.post('/requests/:id/resume', route(async (req, res) => {
   const request = await ownedRequest(req);
   const run = await row<{ id: string }>(admin.rpc('scout_resume', { p_request: request.id, p_user: req.userId }));
