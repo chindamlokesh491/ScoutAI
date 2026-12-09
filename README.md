@@ -5,7 +5,7 @@ ScoutAI turns a free-text sourcing goal into a category-by-category research pla
 ## What you can do
 
 1. Sign in with Google and describe a product, service, property, or multi-provider event.
-2. Follow the saved LangGraph plan, Tavily searches, source checks, and recovery events in the workspace.
+2. Follow the saved LangGraph plan, Tavily searches, source checks, and recovery events in the workspace. Use **Stop agents** to pause the run and hold queued emails, or **Resume agents** to continue.
 3. Review a recipient and the exact initial email. You can also authorize one clarification about that inquiry.
 4. Reopen the request from History or watch the Messages page. Supabase Cron advances the work even when the browser is closed.
 5. Compare confirmed quotes and relevant supplier leads by category. Listings prioritize source evidence for the requested offering, specs, and location. WhatsApp links open a chat for manual contact.

@@ -48,6 +48,7 @@ describe('ScoutAI PostgreSQL migrations', () => {
       expect(await query('select id from agent_runs where request_id=$1', [request.id])).toHaveLength(0);
       expect(await query('select id from agent_events where request_id=$1', [request.id])).toHaveLength(0);
       await expect(query('select scout_claim_run(null)')).rejects.toMatchObject({ code: '42501' });
+      await expect(query('select scout_pause($1,$2)', [request.id, owner])).rejects.toMatchObject({ code: '42501' });
       await expect(query("update requests set status='completed'")).rejects.toMatchObject({ code: '42501' });
     } finally { await database.exec('reset role'); }
   });
@@ -101,6 +102,60 @@ describe('ScoutAI PostgreSQL migrations', () => {
     await query("update agent_runs set stage='responses',status='awaiting_responses' where request_id=$1", [request.id]);
     expect((await query('select scout_close_windows() as closed'))[0].closed).toBe(1);
     expect((await query('select stage from agent_runs where request_id=$1', [request.id]))[0].stage).toBe('ranking');
+  });
+
+  it('pauses an owned run, fences its old lease, and holds outreach until resumed', async () => {
+    const [request] = await query('select id from scout_start($1,$2,null,null)', [owner, 'Source hardware for the test workspace']);
+    const [listing] = await query(
+      "insert into listings (request_id,name,source_url) values ($1,'Saved lead','https://supplier.invalid') returning id", [request.id]);
+    await query("update agent_runs set stage='research', research_index=2 where request_id=$1", [request.id]);
+    const claimRun = 'select * from scout_claim_run($1)';
+    const pause = 'select id,stage,status,research_index from scout_pause($1,$2)';
+    const resume = 'select status from scout_resume($1,$2)';
+    const finish = "select scout_finish_stage($1,$2,$3,$4,$5,'[]') as saved";
+    const [running] = await query(claimRun, [request.id]);
+    expect((await query(pause, [request.id, other]))[0].id).toBeNull();
+    expect((await query(pause, [request.id, owner]))[0]).toMatchObject({
+      id: running.id, stage: 'research', status: 'paused', research_index: 2,
+    });
+    expect((await query(pause, [request.id, owner]))[0].status).toBe('paused');
+    expect(await query("select id from agent_events where request_id=$1 and summary='User stopped the workflow'", [request.id])).toHaveLength(1);
+    expect((await query(claimRun, [request.id]))[0].id).toBeNull();
+    expect((await query(finish, [running.id, running.lease_token, 'verification', 'running', '{}']))[0].saved).toBe(false);
+    expect((await query('select status from requests where id=$1', [request.id]))[0].status).toBe('paused');
+    expect((await query(resume, [request.id, owner]))[0].status).toBe('running');
+
+    const [resumed] = await query(claimRun, [request.id]);
+    expect(resumed).toMatchObject({ stage: 'research', research_index: 2 });
+    expect(resumed.lease_token).not.toBe(running.lease_token);
+    const supplier = 'sales@supplier.invalid';
+    const drafts = { drafts: [{ listing_id: listing.id, recipient: supplier, subject: 'Inquiry', body: 'Please share pricing' }] };
+    expect((await query(finish, [resumed.id, resumed.lease_token, 'approval', 'awaiting_approval', JSON.stringify(drafts)]))[0].saved).toBe(true);
+    const [draft] = await query('select id from outreach_approvals where request_id=$1', [request.id]);
+    await query(pause, [request.id, owner]);
+    const approve = "select status from scout_decide($1,$2,'approved',false)";
+    await expect(query(approve, [draft.id, owner])).rejects.toMatchObject({ code: 'PT409' });
+    expect((await query(resume, [request.id, owner]))[0].status).toBe('awaiting_approval');
+    expect((await query(approve, [draft.id, owner]))[0].status).toBe('approved');
+
+    const [outreach] = await query(claimRun, [request.id]);
+    expect((await query(finish, [outreach.id, outreach.lease_token, 'responses', 'awaiting_responses', '{}']))[0].saved).toBe(true);
+    await query(pause, [request.id, owner]);
+    const claimMessage = "select id,external_message_id from scout_claim_message(20,'example.invalid')";
+    expect((await query(claimMessage))[0].id).toBeNull();
+    expect((await query("select status from outreach_messages where request_id=$1", [request.id]))[0].status).toBe('queued');
+    expect((await query(resume, [request.id, owner]))[0].status).toBe('awaiting_responses');
+    const [message] = await query(claimMessage);
+    expect(message.id).toBeTruthy();
+    await query("select scout_finish_message($1,'sent',null)", [message.id]);
+
+    await query(pause, [request.id, owner]);
+    const thread = String(message.external_message_id);
+    const received = "select scout_receive($1,$2,$3,'<paused-reply@example.invalid>','In stock',now()) as saved";
+    expect((await query(received, [supplier, thread, [thread]]))[0].saved).toBe(true);
+    expect((await query('select id from scout_claim_reply()'))[0].id).toBeNull();
+    await query(resume, [request.id, owner]);
+    expect((await query('select request_id from scout_claim_reply()'))[0].request_id).toBe(request.id);
   });
 
   it('enforces budget and worker leases inside PostgreSQL', async () => {
